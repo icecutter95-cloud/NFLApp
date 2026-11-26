@@ -314,6 +314,20 @@ def main():
         mkt = sys.argv[sys.argv.index("--market") + 1]
 
     props = pd.DataFrame(fetch_all("nfl_td_props"))
+    # circasports EXCLUDED. Until 2026-11-26 fetch_td_props.py stored both
+    # sides of Circa's two-way market as that player's price to score, and
+    # `name` (Yes/No) was never a column, so within those old rows there is no
+    # way to tell a kept Yes from a kept No. Rows captured after the fix ARE
+    # clean and could be re-included by captured_at, but the book is the
+    # smallest contributor in the table (1,263 groups against 14k-72k for the
+    # others), so a date-split is not worth the footgun until there is enough
+    # of it to matter.
+    if not props.empty and "book" in props:
+        n0 = len(props)
+        props = props[props.book != "circasports"]
+        if len(props) != n0:
+            print(f"  (dropped {n0 - len(props)} circasports rows -- "
+                  f"two-way market, Yes/No not recoverable)")
     results = pd.DataFrame(fetch_all("nfl_td_results"))
     injuries = pd.DataFrame(fetch_all("nfl_injury_log"))
     if props.empty:

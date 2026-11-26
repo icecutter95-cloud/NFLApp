@@ -83,6 +83,11 @@ def grade(season: int) -> pd.DataFrame:
 def report(season: int):
     """How good is the capture, and what does the board look like graded?"""
     props = pd.DataFrame(fetch_all("nfl_td_props"))
+    # circasports EXCLUDED -- see the note in td_props_analysis.py. Its rows
+    # mix "to score" and "not to score" prices with nothing recording which,
+    # so a graded hit rate built on them is meaningless.
+    if not props.empty and "book" in props:
+        props = props[props.book != "circasports"]
     if props.empty:
         print("\nno captures yet")
         return

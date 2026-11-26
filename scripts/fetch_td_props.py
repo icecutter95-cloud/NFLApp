@@ -211,7 +211,30 @@ def main():
                 if mk is None:
                     continue
                 for o in m.get("outcomes", []):
-                    # The player is in `description`; `name` is just "Yes".
+                    # The player is in `description`; `name` is the SIDE.
+                    #
+                    # This comment used to say `name` is just "Yes", and the
+                    # code trusted it. True of eight of the nine books, false
+                    # of circasports, which prices both sides:
+                    #
+                    #   {"description": "Jahmyr Gibbs", "name": "Yes", "price": 180}
+                    #   {"description": "Jahmyr Gibbs", "name": "No",  "price": -210}
+                    #
+                    # so a "will NOT score" price was stored as that player's
+                    # price TO score. Found 2026-11-26 when a best-price screen
+                    # put Gibbs at +205 against a 70.6% fair probability -- a
+                    # 38-point "edge" that was the No side of his own market.
+                    # Measured over the whole table: 191 of circasports' 1,263
+                    # (event, market, book, player, captured_at) groups held 2-4
+                    # rows, spreads to 7,800 points; the other eight books had
+                    # ZERO such groups.
+                    #
+                    # Tested on `name` rather than on description being
+                    # present, so a book that sends the player in `name` with
+                    # no `description` still works and only a literal No is
+                    # dropped.
+                    if o.get("name") == "No":
+                        continue
                     player = o.get("description") or o.get("name")
                     if not player or player == "Yes":
                         continue

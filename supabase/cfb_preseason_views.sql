@@ -208,6 +208,46 @@ create table if not exists public.preseason_results (
 -- rows fell from a list topped by +11.4% to 5 of 255 anytime (top +4.7%) and
 -- 0 of 50 on first TD. Most of the apparent edge was the flat assumption.
 
+-- nfl_td_board_exclude_circasports, 2026-11-26
+-- --------------------------------------------
+-- One filter added to the latest CTE: `where book <> 'circasports'`. Every
+-- other line of the view is unchanged.
+--
+-- circasports prices BOTH SIDES of the touchdown market and the other eight
+-- books do not. fetch_td_props.py read the player out of `description` on a
+-- comment that said `name` is just "Yes", which was true of eight books:
+--
+--   {"description": "Jahmyr Gibbs", "name": "Yes", "price": 180}
+--   {"description": "Jahmyr Gibbs", "name": "No",  "price": -210}
+--
+-- so a "will NOT score" price was stored as that player's price TO score, and
+-- max(price) across books then picked the No price as the best number on the
+-- board. Found when a best-price screen offered Gibbs at +205 against a 70.6%
+-- fair probability -- a 38-point "edge" that was the other side of his own
+-- market. The fetcher now drops any outcome whose name is "No".
+--
+-- Isolated to this one book before changing anything: of circasports' 1,263
+-- (event, market, book, player, captured_at) groups, 191 held 2-4 rows with
+-- price spreads to 7,800 points. The other eight books had ZERO such groups
+-- across 14,541 to 72,617 groups each.
+--
+-- Measured effect on the view, by EXCEPT in both directions rather than by a
+-- join (the view has 524 keys that repeat on (event_id, market, player), so a
+-- join fans out and overstates it): 8,619 rows -> 8,618, one player-market
+-- having existed only at Circa. 1,202 rows changed. Of those, 147 had Circa
+-- as best_book and the rest moved because Circa's price sat in p_market, the
+-- median that p_fair and ev_pct are built on. Positive-EV rows 348 -> 339.
+--
+-- The extreme tail is NOT this bug: max ev_pct is 1.300 before and after. That
+-- is the longshot behaviour already described above, which the UI's <= +1000
+-- filter exists to handle.
+--
+-- The old rows cannot be repaired -- Yes/No was never stored -- so the book is
+-- excluded wholesale here and in scripts/td_props_analysis.py and
+-- scripts/grade_td_props.py. Rows captured after the fix are clean and could
+-- be re-included by captured_at later; Circa is the smallest contributor in
+-- the table, so that is not worth doing yet.
+
 -- nfl_injury_log, applied 2026-10-08
 -- ----------------------------------
 -- injury_flags is a snapshot: refresh-injuries deletes every machine-written
