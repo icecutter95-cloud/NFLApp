@@ -181,10 +181,27 @@ returning a short frame. The upstream library was deliberately not upgraded:
 repointing one URL is the whole fix, and a version bump would change behaviour
 across every NFL script to cure a dead hostname.
 
-STILL OPEN: nothing makes a `continue-on-error` step's failure visible. The
-flag is right, the silence is not. A final step that reads the prior steps'
-outcomes and fails the run while leaving their side effects intact would keep
-the tolerance and lose the blindness.
+Fixed the same day: every `continue-on-error` step now carries an `id`, and
+the three workflows that have any end with a `Report tolerated failures` step
+that reads those outcomes and fails the run if one of them failed.
+
+| workflow | tolerated steps now reported |
+|---|---|
+| collect-splits.yml | NFL splits, College lines, College splits |
+| capture-td-props.yml | Grade finished games, Measurement harness |
+| log-cfb.yml | Fetch public betting splits |
+
+The other five workflows have no `continue-on-error` and need nothing.
+
+This keeps the tolerance and drops only the silence. The guard is the LAST
+step, so every tolerated step has already run and written whatever it was
+going to write; the guard changes nothing about what executes, only what the
+run is called afterwards. It is `if: always()`, so it still reports when a
+later non-tolerant step has failed, and it treats only `failure` as a failure
+-- a `skipped` step (both of capture-td-props' tolerated steps are
+conditional) passes. Verified by substituting outcomes into the generated
+shell: all-success exits 0, any failure exits 1 with a `::error::`
+annotation naming the step, and skipped does not trip it.
 
 ## Open question, not yet measured
 

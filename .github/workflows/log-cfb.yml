@@ -76,6 +76,7 @@ jobs:
         run: python scripts/fetch_cfb_odds.py
 
       - name: Fetch public betting splits
+        id: cfb_splits
         # ALSO RUNS in collect-splits.yml -- fetch_cfb_splits.py is deliberately
         # left in both workflows. The two fire in independent GitHub
         # scheduler waves, so CFB splits get ~6 captures a day instead of ~3.
@@ -105,3 +106,32 @@ jobs:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
         run: python scripts/log_cfb_predictions.py
+
+      - name: Report tolerated failures
+        # The continue-on-error flags above are deliberate: one league's feed
+        # being down must not cost the other its capture, and a grading or
+        # reporting failure must not lose a capture that already succeeded.
+        #
+        # What they also did was hide those failures completely. On 2026-11-28
+        # the NFL schedule source began returning 404 and the NFL splits step
+        # crashed for six hours inside its continue-on-error, while this
+        # workflow reported SUCCESS on every run and nfl_public_splits took no
+        # row. That is the fourth time this project has had a job report
+        # success and write nothing.
+        #
+        # This step runs last and reads the earlier steps' outcomes, so every
+        # tolerated step has already had its chance to run and to write. It
+        # changes nothing about what executes -- it only decides what the run
+        # is called afterwards. always() so it still reports when an earlier
+        # non-tolerant step has failed.
+        if: always()
+        run: |
+          failed=""
+          outcome="${{ steps.cfb_splits.outcome }}"
+          echo "  Fetch public betting splits: $outcome"
+          if [ "$outcome" = "failure" ]; then failed="$failed Fetch public betting splits;"; fi
+          if [ -n "$failed" ]; then
+            echo "::error::tolerated step(s) failed:$failed"
+            exit 1
+          fi
+          echo "no tolerated step failed"
