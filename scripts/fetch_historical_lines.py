@@ -36,6 +36,9 @@ import numpy as np
 import pandas as pd
 import requests
 import nfl_data_py as nfl
+# habitatring.com, the only schedule URL nfl-data-py 0.3.3 knows, began
+# returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
+from nfl_schedule import import_schedules
 from datetime import timedelta
 
 warnings.filterwarnings("ignore")
@@ -85,7 +88,7 @@ def snapshot_schedule(season: int) -> list:
     Plus a few preseason samples, since many games are listed months early and
     their true opener predates week 1.
     """
-    sched = nfl.import_schedules([season])
+    sched = import_schedules([season])
     sched = sched[sched["game_type"] == "REG"].copy()
     sched["gameday"] = pd.to_datetime(sched["gameday"], errors="coerce")
     sched = sched.dropna(subset=["gameday"])

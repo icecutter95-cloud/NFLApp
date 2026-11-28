@@ -16,6 +16,9 @@ import warnings
 import numpy as np
 import pandas as pd
 import nfl_data_py as nfl
+# habitatring.com, the only schedule URL nfl-data-py 0.3.3 knows, began
+# returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
+from nfl_schedule import import_schedules
 from datetime import datetime, timezone, date, timedelta
 from supabase import create_client
 
@@ -701,7 +704,7 @@ def fetch_public_betting(team_pairs: list) -> dict:
 # ---------------------------------------------------------------------------
 
 def fetch_current_schedule(season: int, week: int) -> pd.DataFrame:
-    sched = nfl.import_schedules([season])
+    sched = import_schedules([season])
     return sched[(sched["week"] == week) & (sched["game_type"] == "REG")].copy()
 
 
@@ -715,7 +718,7 @@ def weeks_in_window(season: int, days: int) -> list:
     a game inside the window -- typically the current week and the next one --
     so the logger can visit each. Empty when the season is over.
     """
-    sched = nfl.import_schedules([season])
+    sched = import_schedules([season])
     sched = sched[sched["game_type"] == "REG"] if "game_type" in sched.columns else sched
     gd = pd.to_datetime(sched["gameday"]).dt.date
     today = date.today()
@@ -724,7 +727,7 @@ def weeks_in_window(season: int, days: int) -> list:
 
 
 def current_week_number(season: int) -> int:
-    sched = nfl.import_schedules([season])
+    sched = import_schedules([season])
     today = date.today()
     upcoming = sched[pd.to_datetime(sched["gameday"]).dt.date >= today]
     if upcoming.empty:

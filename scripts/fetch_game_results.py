@@ -35,6 +35,9 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
 import nfl_data_py as nfl
+# habitatring.com, the only schedule URL nfl-data-py 0.3.3 knows, began
+# returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
+from nfl_schedule import import_schedules
 
 warnings.filterwarnings("ignore")
 
@@ -96,7 +99,7 @@ def assert_result_conventions(df: pd.DataFrame):
 
 
 def build(seasons: list) -> pd.DataFrame:
-    sched = nfl.import_schedules(seasons)
+    sched = import_schedules(seasons)
     played = sched.dropna(subset=["home_score", "away_score"]).copy()
     print(f"  {len(played)} completed of {len(sched)} scheduled")
     if played.empty:

@@ -149,6 +149,43 @@ therefore computes movement from DraftKings and stores `line_at_splits` for
 audit only. A stale DraftKings line is not a licence to substitute Action's;
 the fix is a fresher DraftKings pull, which is what the step above is for.
 
+## A green run does not mean the step ran (2026-11-28)
+
+`nfl-data-py==0.3.3` reads the NFL schedule from one hardcoded URL,
+`http://www.habitatring.com/games.csv`, and that host began returning 404
+between 04:00 and 08:13 UTC on 2026-11-28. Eleven call sites across eight
+scripts went through it, so most of the NFL pipeline stopped at once.
+
+How the two workflows that hit it reported themselves:
+
+| workflow | status | truth |
+|---|---|---|
+| Log CLV Predictions | **failure** | failed, visibly, 08:13 and 12:30 |
+| Collect Betting Splits | **success** | NFL splits step crashed; no row written |
+
+The splits step is `continue-on-error: true` for a good reason -- a failed
+splits pull must not cost the NFL half its gate reading, which is the step
+that follows it. The cost of that choice is that the step can die in silence.
+`nfl_public_splits` took its last row at 04:00 UTC, from the local .bat, and
+nothing after it, through a run GitHub marked successful. Six hours.
+
+This is the fourth time this project has been bitten by a job that reports
+success and writes nothing: refresh-public-betting, refresh-injuries, the
+metrics job that never saw the current season, and the TD props fetcher that
+ran for three days against a key it could not read. The pattern is always the
+same and the detector is always the same -- check the table, not the status.
+
+Fixed by `scripts/nfl_schedule.py`, which reads the canonical nflverse copy of
+the identical file and raises on an empty or malformed result rather than
+returning a short frame. The upstream library was deliberately not upgraded:
+repointing one URL is the whole fix, and a version bump would change behaviour
+across every NFL script to cure a dead hostname.
+
+STILL OPEN: nothing makes a `continue-on-error` step's failure visible. The
+flag is right, the silence is not. A final step that reads the prior steps'
+outcomes and fails the run while leaving their side effects intact would keep
+the tolerance and lose the blindness.
+
 ## Open question, not yet measured
 
 `log-cfb.yml` cites the +1.55-CLV-in-six-hours finding

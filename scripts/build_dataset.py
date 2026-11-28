@@ -17,6 +17,9 @@ Usage:
 import numpy as np
 import pandas as pd
 import nfl_data_py as nfl
+# habitatring.com, the only schedule URL nfl-data-py 0.3.3 knows, began
+# returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
+from nfl_schedule import import_schedules
 
 from config import DATA_DIR, ALL_HISTORICAL_SEASONS, HFA_OVERRIDES, HFA_DEFAULT, DOME_TEAMS
 
@@ -27,7 +30,7 @@ from config import DATA_DIR, ALL_HISTORICAL_SEASONS, HFA_OVERRIDES, HFA_DEFAULT,
 
 def load_schedules(seasons: list) -> pd.DataFrame:
     print("Loading schedules via nfl_data_py...")
-    sched = nfl.import_schedules(seasons)
+    sched = import_schedules(seasons)
 
     keep = [
         "season", "week", "game_id", "home_team", "away_team", "game_type",

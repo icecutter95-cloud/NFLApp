@@ -18,6 +18,9 @@ import warnings
 import numpy as np
 import pandas as pd
 import nfl_data_py as nfl
+# habitatring.com, the only schedule URL nfl-data-py 0.3.3 knows, began
+# returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
+from nfl_schedule import import_schedules
 
 # tqdm is a progress bar and nothing else -- it wraps one loop over weeks. It is
 # not in requirements-ci.txt, so every Update Metrics run since 2026-08-03 died
@@ -463,7 +466,7 @@ def compute_scoring_from_schedule(season: int) -> pd.DataFrame:
     a team can have high EPA/play but low scoring volume (e.g., slow pace, missed FGs).
     """
     try:
-        sched = nfl.import_schedules([season])
+        sched = import_schedules([season])
         needed = ["game_id", "home_team", "away_team", "home_score", "away_score", "season", "week"]
         sched = sched[[c for c in needed if c in sched.columns]].dropna(subset=["home_score", "away_score"])
 

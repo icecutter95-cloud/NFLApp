@@ -26,6 +26,9 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import nfl_data_py as nfl
+# habitatring.com, the only schedule URL nfl-data-py 0.3.3 knows, began
+# returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
+from nfl_schedule import import_schedules
 
 warnings.filterwarnings("ignore")
 
@@ -290,7 +293,7 @@ def main():
 
     # Load schedule
     print("\nLoading schedules...")
-    sched = nfl.import_schedules(seasons)
+    sched = import_schedules(seasons)
     needed = ["game_id", "home_team", "away_team", "gameday", "gametime",
               "season", "week", "game_type"]
     sched = sched[[c for c in needed if c in sched.columns]].copy()

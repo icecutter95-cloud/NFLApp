@@ -31,6 +31,9 @@ Usage:
 import numpy as np
 import pandas as pd
 import nfl_data_py as nfl
+# habitatring.com, the only schedule URL nfl-data-py 0.3.3 knows, began
+# returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
+from nfl_schedule import import_schedules
 
 from config import (DATA_DIR, SPREAD_FEATURES, VALIDATE_SEASONS, TEST_SEASON,
                     METRIC_BLEND_PSEUDO_COUNT, _TEAM_METRIC_COLS)
@@ -83,7 +86,7 @@ def build_trust_inputs(seasons: list) -> pd.DataFrame:
     cont = pd.DataFrame(rows)
 
     # Coaching change: coach in week 1 of season S vs final week of season S-1
-    sched = nfl.import_schedules(sorted(set(seasons) | {s - 1 for s in seasons}))
+    sched = import_schedules(sorted(set(seasons) | {s - 1 for s in seasons}))
     sched = sched[sched["game_type"] == "REG"]
     long = pd.concat([
         sched[["season", "week", "home_team", "home_coach"]]
