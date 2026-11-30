@@ -203,7 +203,10 @@ def venue_block() -> tuple:
                        "venue_id": x.get("venueId"),
                        "neutral_site": int(bool(x.get("neutralSite"))),
                        "conference_game": int(bool(x.get("conferenceGame"))),
-                       "week": x.get("week")}
+                       "week": x.get("week"),
+                       # Needed to tell a championship rematch from the
+                       # regular-season meeting; see the collapse in main().
+                       "start_date": x.get("startDate")}
                       for x in get("/games", year=SEASON, seasonType="regular")])
     g["home_team"] = g.home_raw.map(cfbd_to_key)
     g["away_team"] = g.away_raw.map(cfbd_to_key)
@@ -467,6 +470,40 @@ def main():
         raise
     games = games.merge(sched.drop(columns=["home_raw", "away_raw"]),
                         on=["home_team", "away_team"], how="left")
+
+    # A conference championship REMATCH shares (home_team, away_team) with the
+    # regular-season meeting, and CFBD files it under seasonType=regular, so
+    # the merge above fans one board game into TWO rows. The merge key has no
+    # date in it and nothing else separates them -- same teams, same venue.
+    #
+    # Found 2026-11-29, when log-cfb failed four scheduled runs in a row on
+    # "ON CONFLICT DO UPDATE command cannot affect row a second time":
+    # cfb_predictions is keyed (game_id, bet_type) and both rows carry the one
+    # board game_id. Mountain West title week put three pairs on the schedule
+    # at once -- SAN_DIEGO_ST @ BOISE_ST (wk 12 completed 22-20, wk 14 on
+    # 12-05), BOISE_ST @ COLORADO_ST and OREGON_ST @ FRESNO_ST.
+    #
+    # The crash was the loud half. `week`, neutral_site and conference_game
+    # are read off this row and stored on the prediction, so whichever row the
+    # merge happened to return first could have attached the wrong week and
+    # the wrong conference flag to a prediction on any run that did NOT crash.
+    #
+    # The board row knows its own kickoff, so keep the schedule row whose
+    # start_date is nearest it: the title game for the title game, the
+    # regular-season game for the regular-season game. A game with no schedule
+    # match has start_date NaT, sorts last, and survives as the only row for
+    # its game_id, so the left-join semantics are unchanged.
+    sd = pd.to_datetime(games["start_date"], utc=True, errors="coerce")
+    games["_sched_gap"] = (sd - games["ct"]).abs()
+    before = len(games)
+    games = (games.sort_values("_sched_gap", na_position="last")
+             .drop_duplicates("game_id", keep="first")
+             .drop(columns=["_sched_gap", "start_date"])
+             .sort_index().reset_index(drop=True))
+    if before != len(games):
+        print(f"  collapsed {before - len(games)} schedule rematch "
+              f"duplicate(s) (kept the row nearest each board kickoff)")
+
     games = games.merge(ven, on="venue_id", how="left")
 
     # Travel and altitude, from each team's usual home venue.
