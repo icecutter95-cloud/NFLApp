@@ -203,6 +203,26 @@ def section_devig(board):
     print("\n  Which is RIGHT is decided by section 2, not by theory.")
 
 
+# One definition, shared by the per-method tables and the like-for-like
+# comparison under them, so the two can never drift apart.
+CAL_BUCKETS = [0, .05, .10, .15, .25, .40, 1.0]
+
+
+def weighted_abs_error(d, col):
+    """Sample-weighted mean |predicted - actual| across the buckets.
+
+    Scored only on rows where `col` is defined, which is exactly why the
+    caller has to say WHICH rows -- see the like-for-like block below.
+    """
+    d = d[d[col].notna()]
+    if d.empty:
+        return float("nan")
+    d = d.assign(b=pd.cut(d[col], CAL_BUCKETS))
+    tot = sum(abs(s[col].mean() - s.hit.mean()) * len(s)
+              for _, s in d.groupby("b", observed=True))
+    return tot / len(d)
+
+
 def section_calibration(board):
     print("\n" + "=" * 70)
     print("2. CALIBRATION — does a de-vigged probability mean what it says?")
@@ -219,15 +239,36 @@ def section_calibration(board):
         d = g[g[col].notna()]
         if d.empty:
             continue
-        d = d.assign(b=pd.cut(d[col], [0, .05, .10, .15, .25, .40, 1.0]))
+        d = d.assign(b=pd.cut(d[col], CAL_BUCKETS))
         print(f"\n  {col}")
-        tot_err = 0.0
         for bucket, sub in d.groupby("b", observed=True):
             exp, act, n = sub[col].mean(), sub.hit.mean(), len(sub)
-            tot_err += abs(exp - act) * n
             print(f"    {str(bucket):14} n={n:4d}  predicted {exp:5.1%}  "
                   f"actual {act:5.1%}  ({act - exp:+.1%})")
-        print(f"    weighted absolute error {tot_err / len(d):.3%}")
+        print(f"    weighted absolute error "
+              f"{weighted_abs_error(d, col):.3%}   (n={len(d)})")
+
+    # THOSE NUMBERS ARE NOT COMPARABLE TO EACH OTHER.
+    # Each is scored on the rows where that method is defined, and Shin is
+    # only defined for `first`: on 2026-12-02 it covered 4,148 of 8,190
+    # graded markets and none of the 4,042 anytime ones. Every method scores
+    # better on `first`, so scoring Shin on that half alone flattered it into
+    # looking like the winner -- 0.820% against power's 0.829% -- when on the
+    # markets they BOTH cover, power beat it 0.716% to 0.820%.
+    #
+    # Choosing a de-vig is what section 1 defers to this section for, so the
+    # comparison that decides it has to run on one sample.
+    cols = [c for c in ("p_mult", "p_power", "p_shin") if g[c].notna().any()]
+    common = g.dropna(subset=cols)
+    if len(cols) > 1 and 0 < len(common) < len(g):
+        print()
+        print(f"  like-for-like -- all {len(cols)} methods on the "
+              f"{len(common)} markets where every one of them is defined:")
+        errs = {c: weighted_abs_error(common, c) for c in cols}
+        for col in cols:
+            print(f"    {col:<9} weighted absolute error {errs[col]:.3%}")
+        best = min(errs, key=errs.get)
+        print(f"    -> {best} calibrates best on equal footing")
 
 
 def section_movement(props):
