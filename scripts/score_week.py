@@ -64,7 +64,7 @@ def ts(s):
         return pd.to_datetime(s, utc=True)
 
 
-def fetch_all(table, columns="*", page=1000, **filters):
+def fetch_all(table, columns="*", page=1000, order=None, **filters):
     """Every row from a table, paging past PostgREST's 1000-row cap.
 
     A bare .select().execute() silently returns only the first 1000 rows. That
@@ -72,14 +72,54 @@ def fetch_all(table, columns="*", page=1000, **filters):
     the CFB logger ended up predicting on 73 games while cfb_line_history held
     11,215 rows across 148 -- roughly 9% of the data, chosen arbitrarily.
 
+    PAGINATION WITHOUT AN ORDER BY IS NOT STABLE -- fixed 2026-12-02
+    .range() alone leaves row order up to Postgres, which is free to pick a
+    different order for every page request. A row can then land on both sides
+    of a page boundary or on neither, so a call returns the RIGHT NUMBER of
+    rows with duplicates standing in for rows it never returned -- and the
+    count, the only thing anyone checks, still looks correct.
+
+    Measured on cfb_line_history (book=draftkings, 31,594 rows, 32 pages), two
+    identical calls seconds apart:
+
+        attempt 1: 31,594 rows, 25,887 distinct ids, 600 of 754 games
+        attempt 2: 31,594 rows, 31,594 distinct ids, 754 of 754 games
+
+    The first silently dropped 154 games and hid it behind 5,707 duplicate
+    rows. That is why TEXAS @ GEORGIA, the SEC championship game, had no
+    prediction row on 2026-12-02 while its 29 DraftKings snapshots sat in the
+    table. Same family as the 1000-row cap above, and as every other bug in
+    this project where a read looked fine and was not.
+
+    This affects any table big enough to page: nfl_td_props (322 pages),
+    line_history (68), cfb_line_history (44), cfb_public_splits (39),
+    nfl_public_splits (13), nfl_injury_log (7), cfb_prediction_log (6),
+    cfb_predictions and cfb_tracking (2), movement_history (2). A table that
+    fits in one page was never affected -- there is no second request for the
+    order to differ from.
+
+    Every page is now ordered by a key that totally orders the rows: `id` when
+    the table has one, otherwise every selected column. The fallback ties only
+    between rows identical in everything returned, which are interchangeable,
+    so the set that comes back is still complete. Pass `order=[...]` to choose
+    explicitly.
+
     filters are applied as equality matches, e.g. fetch_all("clv_tracking",
     season=2026).
     """
+    if order is None:
+        # One cheap probe for the shape of a row. Cannot be deferred to the
+        # first page: that page has to be ordered the same way as the rest.
+        probe = supabase.table(table).select(columns).limit(1).execute().data or []
+        order = ["id"] if probe and "id" in probe[0] else list(probe[0]) if probe else []
+
     out = []
     for start in range(0, 1_000_000, page):
         q = supabase.table(table).select(columns)
         for k, v in filters.items():
             q = q.eq(k, v)
+        for col in order:
+            q = q.order(col)
         rows = (q.range(start, start + page - 1).execute().data) or []
         out.extend(rows)
         if len(rows) < page:
