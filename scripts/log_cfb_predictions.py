@@ -67,6 +67,12 @@ PRIOR = SEASON - 1
 # than a lookahead number posted months out.
 WEEKLY_OPEN_WINDOW_DAYS = 10
 
+# Two snapshots of the same pairing more than this far apart are two different
+# MEETINGS, not one game. Same number and same purpose as the lineage rule in
+# the cfb_open_close view, which treats two game_ids as one game only when
+# their kickoffs are within 4 days; the two must agree on what "a game" is.
+MEETING_GAP_DAYS = 4
+
 
 # Every CFBD endpoint below returns data that is fixed for the season: final
 # prior-season SP+/FPI/talent/Elo, the venue list, and the schedule. This job
@@ -398,11 +404,34 @@ def main():
     # which is the honest answer for a game whose board posted late.
     lines["lead_days"] = (lines["ct"] - pd.to_datetime(
         lines["recorded_at"], utc=True)).dt.total_seconds() / 86400
+    # A pairing can meet TWICE in one season -- the regular-season game and
+    # then a conference championship rematch -- and grouping on the pairing
+    # alone folds both into one row. .first() then returns the EARLIER
+    # meeting, whose kickoff has passed, and the "never re-predict a finished
+    # game" filter below drops it, so the upcoming title game is never
+    # predicted and is silently counted as finished.
+    #
+    # Found 2026-12-02: NORTH_TEXAS @ UTSA had 19 anchor snapshots spanning
+    # both meetings and collapsed to the 11-15 game, so the 12-06 American
+    # championship game had no prediction row at all.
+    #
+    # Split on a gap in kickoff time, using the same 4-day rule cfb_open_close
+    # uses to decide whether two game_ids are the same game. A pairing that
+    # meets once is one meeting and is unaffected. A single game whose kickoff
+    # is rescheduled by more than 4 days splits in two, but both halves carry
+    # one game_id and the drop_duplicates("game_id") below collapses them
+    # again, keeping the orientation the feed used most.
+    lines = lines.sort_values(["home_team", "away_team", "ct"])
+    new_meeting = (lines.groupby(["home_team", "away_team"])["ct"].diff()
+                   > pd.Timedelta(days=MEETING_GAP_DAYS))
+    lines["meeting"] = (new_meeting.groupby([lines["home_team"], lines["away_team"]])
+                        .cumsum().astype(int))
+
+    KEY = ["home_team", "away_team", "meeting"]
     lines = lines.sort_values("recorded_at")
     weekly = lines[lines["lead_days"] <= WEEKLY_OPEN_WINDOW_DAYS]
-    games = weekly.groupby(["home_team", "away_team"], as_index=False).first()
-    skipped_early = (lines.groupby(["home_team", "away_team"]).ngroups
-                     - games.groupby(["home_team", "away_team"]).ngroups)
+    games = weekly.groupby(KEY, as_index=False).first()
+    skipped_early = (lines.groupby(KEY).ngroups - games.groupby(KEY).ngroups)
     if skipped_early:
         # A game whose board has not posted inside the window has no actionable
         # opener, only a futures number. Predicting against it is the exact bug
@@ -498,11 +527,33 @@ def main():
     before = len(games)
     games = (games.sort_values("_sched_gap", na_position="last")
              .drop_duplicates("game_id", keep="first")
-             .drop(columns=["_sched_gap", "start_date"])
              .sort_index().reset_index(drop=True))
     if before != len(games):
         print(f"  collapsed {before - len(games)} schedule rematch "
               f"duplicate(s) (kept the row nearest each board kickoff)")
+
+    # "Nearest" is only an answer if something is actually near. CFBD had not
+    # published either the SEC or the American championship game on
+    # 2026-12-02 -- seasonType=postseason returned zero games and the only
+    # UTSA/NORTH_TEXAS row was their 11-15 regular-season meeting -- so
+    # nearest-kickoff reached 21 days back and dressed the 12-06 title game in
+    # week 11, that night's venue and conference_game=1.
+    #
+    # Wrong metadata that looks right is worse than none: week is stored on
+    # the prediction, and neutral_site, conference_game and the venue-derived
+    # travel/altitude features are read by the margin model. Past the same
+    # 4-day rule that separates two meetings, treat it as no schedule row --
+    # empty, and said out loud, rather than quietly borrowed from another game.
+    sched_cols = ["week", "venue_id", "neutral_site", "conference_game"]
+    stale = (games["_sched_gap"].isna()
+             | (games["_sched_gap"] > pd.Timedelta(days=MEETING_GAP_DAYS)))
+    if stale.any():
+        for _, g in games[stale].iterrows():
+            print(f"  no CFBD schedule row for {g['away_team']} @ "
+                  f"{g['home_team']} ({g['ct']:%m-%d}) -- week and venue "
+                  f"features left empty")
+        games.loc[stale, sched_cols] = np.nan
+    games = games.drop(columns=["_sched_gap", "start_date"])
 
     games = games.merge(ven, on="venue_id", how="left")
 
