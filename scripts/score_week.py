@@ -20,6 +20,7 @@ import nfl_data_py as nfl
 # returning 404 on 2026-11-28. See scripts/nfl_schedule.py.
 from nfl_schedule import import_schedules
 from datetime import datetime, timezone, date, timedelta
+from zoneinfo import ZoneInfo
 from supabase import create_client
 
 warnings.filterwarnings("ignore")
@@ -813,14 +814,48 @@ METRIC_RENAME = {
 }
 
 
+ET = ZoneInfo("America/New_York")
+
+
 def _build_game_time(gameday, gametime) -> str | None:
     """Combine nfl_data_py gameday ('2026-09-10') + gametime ('20:20')
-    into a full ISO timestamp Postgres can parse as timestamptz."""
+    into a full ISO timestamp Postgres can parse as timestamptz.
+
+    gametime is ET WALL CLOCK, and this used to return it with no offset at
+    all -- "2026-09-10T20:20:00". Postgres resolves a bare timestamp in the
+    server zone, which is UTC here, so every NFL kickoff was stored 4-5 hours
+    EARLY. Fixed 2026-12-03.
+
+    It hid for a season because the stored value still looked like a
+    timestamp. The tell was that Sunday 1pm ET games sat at 13:00 UTC -- 8am
+    ET, a slot the NFL does not play -- and that the three tables fed by this
+    function (clv_tracking, line_predictions, nfl_gate_readings) disagreed
+    with the six fed by the odds API, which carries a real offset.
+
+    Everything cutting "pre-kickoff" against it was reading a boundary 4-5
+    hours early. That direction is conservative, so no win rate was inflated
+    by leakage, but it silently degraded the things built on it:
+    bet_time_gate's T-3h horizon was really T-8h, and the last pre-kick
+    public split was read at a median 4.2h before kickoff instead of 2.1h.
+    bet_time_gate's docstring records the same bug from the outside, as a
+    date join that "dropped 20 of 78 pick-games, every one a Sunday or
+    Monday night game" -- 8:20pm ET crossing midnight in one table and not
+    the other.
+
+    The offset must come from the zone, never a constant: the season spans
+    the DST change, so September kickoffs are -04:00 and December -05:00.
+    """
     try:
         day = str(gameday).strip()
         t   = str(gametime).strip()
-        if day and t and t not in ("", "nan", "None", "NaT"):
-            return f"{day}T{t}:00"   # e.g. "2026-09-10T20:20:00"
+        if not (day and t) or t in ("", "nan", "None", "NaT"):
+            return None
+        for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+            try:
+                naive = datetime.strptime(f"{day} {t}", fmt)
+            except ValueError:
+                continue
+            return naive.replace(tzinfo=ET).isoformat()
     except Exception:
         pass
     return None
