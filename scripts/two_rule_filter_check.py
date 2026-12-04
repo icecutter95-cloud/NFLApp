@@ -9,16 +9,38 @@ Together they are a sharp-money proxy. Neither asks whether the model is
 right; both ask whether other bettors agree, and whether it was the public
 who agreed. The question this answers is whether they transfer to the NFL.
 
-WHAT IT FOUND (2026-11-03)
+WHAT IT FOUND (restated 2026-12-03; first run 2026-11-03)
 
                            CFB (verified pre-kick)      NFL 2026
-    no filter              52.2%  (n=322)               48.1%  (n=77)
-    rule 1 only            66.0%  (n=103, p=0.001)      53.8%  (n=26)
-    both rules             76.0%  (n=50,  p<0.001)      71.4%  (n=14, p=0.180)
+    no filter              50.9%  (n=713)               54.6%  (n=119)
+    rule 1 only            64.2%  (n=218, p=0.000)      64.4%  (n=45,  p=0.072)
+    both rules             68.2%  (n=110, p=0.000)      76.2%  (n=21,  p=0.027)
 
-The NFL cell is 14 picks and proves nothing either way. The informative
-number is the out-of-sample one, from movement_history's select/holdout
-split (2023-25):
+Both columns were restated on 2026-12-03 and neither matches what this file
+first reported. Two upstream bugs, both of them silent:
+
+  score_week.fetch_all paged without an ORDER BY, so a multi-page table came
+  back with the right ROW COUNT and up to a fifth of its rows replaced by
+  duplicates of others -- and the count is the only thing any caller checked.
+  CFB's verified sample went 322 -> 713 once the read was deterministic.
+
+  _build_game_time wrote NFL kickoffs 4-5 hours early: ET wall clock with no
+  offset, which Postgres resolved in UTC. "The last pre-kick split" was
+  therefore read at a median 4.2h before kickoff instead of 2.1h. Fixed in
+  the same pass, with clv_tracking, line_predictions and nfl_gate_readings
+  backfilled; no grading changed.
+
+The first run dismissed the NFL cell as "14 picks, proves nothing either
+way". It is now 21 picks at p=0.027, so sample size alone no longer disposes
+of it -- while CFB's both-rules cell FELL from 76.0% to 68.2% as its sample
+more than doubled. On the in-sample columns the NFL now separates MORE than
+college does, +21.6 points against +17.3, which is the reverse of this
+file's title and cannot be waved away.
+
+What rescues the title is that only one of the two columns has an honest
+test behind it. The NFL has a holdout and college does not, and the NFL
+in-sample column is exactly the kind of number that holdout exists to
+check. From movement_history's select/holdout split (2023-25):
 
     rule 1, NFL holdout    55.4% (n=65)   vs   55.8% (n=77) for everything else
 
@@ -32,11 +54,11 @@ the CLV arithmetic and nothing on top of it. The gate confirms a slightly
 better number, which we already knew we had.
 
 College sigma is wider (~16), so 1.5 points buys only ~3.7 points there --
-yet the gate moves CFB from 52.2% to 66.0%. Fourteen points cannot come from
+yet the gate moves CFB from 50.9% to 64.2%. Thirteen points cannot come from
 CLV arithmetic. It is selecting PICKS, not better numbers, and that only
 works where the market holds information the model lacks. 130 FBS teams on
 unequal attention with soft openers on small games, against an NFL board
-priced by every sharp shop on earth. Our CFB model sits at 52.2% and our NFL
+priced by every sharp shop on earth. Our CFB model sits at 50.9% and our NFL
 model at ~55% on its honest holdout, so in the NFL the model and the sharp
 market are two careful reads of the same well-covered data -- correlated, and
 the gate is largely redundant with the edge calculation it filters.
@@ -74,36 +96,44 @@ THREE THINGS THAT COULD HAVE FAKED THE COLLEGE RESULT, AND DID NOT
        both rules      at open 76.0%   at close 68.0%   (n=50)
        tight 2.5/<45   at open 100.0%  at close 86.4%   (n=22)
 
-   The edge survives, and the 8-point gap is what the arithmetic predicts:
-   qualifying picks move 2.82 points on average, which at sigma 16 is 0.176
-   sigma, or ~7 points of win probability. Movement sizes are plausible too
-   (62% of qualifying picks move 2-4 points, none more than 7), so the opens
-   are real numbers rather than typos.
+   The edge survives, and the 6-point gap is what the arithmetic predicts:
+   qualifying picks move 3.10 points on average, which at sigma 16 is 0.194
+   sigma, or ~8 points of win probability. Movement sizes are plausible too
+   (61% of qualifying picks move 2-4 points, only 3% more than 7), so the
+   opens are real numbers rather than typos.
 
-   So the 76% decomposes: a 52.2% base rate, plus ~16 points of pick
-   selection that is still there at the close, plus ~8 points of owning a
+   So the 68% decomposes: a 50.9% base rate, plus ~12 points of pick
+   selection that is still there at the close, plus ~6 points of owning a
    better number than the market closed at. The first component is the one
    that cannot be an opener artefact, and it is the larger of the two.
 
 WHAT IS STILL WRONG WITH THE COLLEGE NUMBER
 One season, one ten-week window, no out-of-sample split -- the same thing
-that made the NFL in-sample figure look good. 76% on 50 picks is not a 76%
-edge; the 95% interval runs roughly 62-87%, and the honest reading is "well
-clear of break-even", not "three in four". The tight cells are worse on this
-count, not better: 86% on 22 picks at thresholds chosen after seeing these
+that made the NFL in-sample figure look good. 68% on 110 picks is not a 68%
+edge; the 95% interval runs roughly 59-77%, and the honest reading is "well
+clear of break-even", not "two in three". The tight cells are worse on this
+count, not better: 75% on 55 picks at thresholds chosen after seeing these
 same picks is the most over-fitted number on the page, which is why the sweep
 prints sample sizes next to every rate. It is still the best-evidenced result
 in this project, and the only one that has survived a pre-kickoff audit, a
 closing-line audit and an opener audit.
 
 WHAT TO DO WITH IT
-College: keep it. NFL: the half with NFL evidence behind it is the ADVERSE
-direction, not the favourable one -- line running 4+ points away from us went
-4-15 (21%). So the NFL version belongs as a veto (skip when the market runs
-away) rather than a requirement (demand it come to us), which also keeps far
-more volume. Judge the NFL two-rule set at ~40 picks; at ~3 a week that is
-most of a season, which is itself the argument for trusting the college
-result first.
+College: keep it. NFL: nothing, for now -- and this is a RETRACTION.
+
+Through 2026-12-02 this section read that the half with NFL evidence behind
+it was the ADVERSE direction, line running 4+ points away from us going
+4-15 (21%), and recommended the NFL version as a veto (skip when the market
+runs away) rather than a requirement. On the complete read that cell is
+5-6, or 45.5%. The 21% was the paging bug: the losses were real rows and
+some of the wins were rows the un-ordered pagination dropped.
+
+So the veto has no NFL evidence either, and this file no longer recommends
+one. nfl_threshold_sweep.py reaches the same place from its own direction --
+its veto form drops a set that goes 42.9%, not 21% -- and lands on sizing
+rather than selecting. Judge the NFL two-rule set at ~40 picks; at ~3 a week
+that is most of a season, which is itself the argument for trusting the
+college result first.
 
 Usage:
     python scripts/two_rule_filter_check.py
@@ -356,7 +386,7 @@ def arithmetic():
               f"sigma -> ~{pp:.1f} points of win probability")
     print("\n  NFL holdout gained nothing over its comparison group against a")
     print("  ~55% base rate: the arithmetic, and nothing beyond it.")
-    print("  CFB gained ~14 points over a 52.2% base rate on a WIDER sigma,")
+    print("  CFB gained ~13 points over a 50.9% base rate on a WIDER sigma,")
     print("  where the arithmetic allows ~3.7. The excess is pick selection,")
     print("  which needs a market that knows things the model does not.")
 
