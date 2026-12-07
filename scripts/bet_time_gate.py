@@ -10,49 +10,80 @@ odds feed carries no line for that game until ~10 days out. The user does not
 bet lookahead lines ("a week away, 6 days away, absolutely, but not
 necessarily that far away"), so the opener is not a price, it is a scoring
 convention. Everything here is therefore regraded at the line on offer 7, 6,
-5, 3, 2 and 1 days before kickoff. All 88 graded picks have a line at every
-one of those horizons.
+5, 3, 2 and 1 days before kickoff. 114 or 115 of the 119 graded picks have a
+line at each of those horizons; the few without one are dropped from that row
+rather than carried at the opener, which is why the row totals differ by one
+or two.
 
-THE RECORD AT A REAL PRICE
-                         all picks         rule 1       both rules
-    the OPENER        44-44  50% (88)   17-13 57% (30)  12-4 75% (16)
-    T-168h (7d)       43-43  50% (86)   14-13 52% (27)   7-4 64% (11)
-    T-144h (6d)       43-43  50% (86)   14-13 52% (27)   9-4 69% (13)
-    T-72h  (3d)       41-46  47% (87)   13-14 48% (27)  10-5 67% (15)
-    T-24h  (1d)       40-46  47% (86)   14-14 50% (28)  11-5 69% (16)
+THE RECORD AT A REAL PRICE  (restated 2026-12-07, n=119)
+                         all picks         rule 1        both rules
+    the OPENER        65-54  55% (119)  29-16 64% (45)   16-5  76% (21)
+    T-168h (7d)       61-54  53% (115)  21-19 52% (40)   11-8  58% (19)
+    T-144h (6d)       58-56  51% (114)  20-21 49% (41)  11-11  50% (22)
+    T-72h  (3d)       56-59  49% (115)  22-20 52% (42)   12-9  57% (21)
+    T-24h  (1d)       57-58  50% (115)  22-20 52% (42)   12-9  57% (21)
 
-The ungated set barely moves: ~50% at the opener, ~47-50% at every real
-price. What collapses is the gate. Rule 1 goes 57% -> 52%, and both rules
-75% -> 64-69% on fewer picks.
+The ungated set barely moves: 55% at the opener, 49-53% at every real price.
+What collapses is the gate. Rule 1 goes 64% -> 49-52%, and both rules
+76% -> 50-59%.
+
+These are not the numbers this file first published, and the reason is new
+football rather than any bug. Restricted to picks that kicked off before
+2026-11-12, its own measurement date, the ungated opener row still reads
+44-44, 50.0% on n=88 -- the original figure, reproduced exactly. Thirty-one
+picks have arrived since, and the gate got WORSE at every real price: both
+rules spanned 64-69% across the horizons when this was written and now spans
+50-59%, including exactly 11-11 at T-144h.
 
 WHERE THE GATE'S EDGE ACTUALLY LIVES
 Split by opener staleness, graded at T-144h:
 
-                       all picks        rule 1        both rules
-    fresh  (7d avg)  31-32 49% (63)   6-9  40% (15)  4-3 57% (7)
-    stale (53d avg)  12-11 52% (23)   8-4  67% (12)  5-1 83% (6)
+                       all picks        rule 1         both rules
+    fresh  (7d avg)  31-32 49% (63)   6-10 38% (16)   4-4  50% (8)
+    stale (64d avg)  27-24 53% (51)  14-11 56% (25)   7-7  50% (14)
 
-    fresh openers: mean CLV -0.02, mean move by T-144h +0.08
-    stale openers: mean CLV +1.57, mean move by T-144h +1.61
+  the same split graded at the OPENER, for contrast:
+    fresh            31-34 48% (65)   9-10 47% (19)   6-3  67% (9)
+    stale            34-20 63% (54)   20-6 77% (26)  10-2  83% (12)
 
-Rule 1 does nothing on a fresh opener -- 6-9 at a real price. Its whole record
-is the stale half. And the stale half's CLV is not the model beating the
-market: +1.57 of CLV against +1.61 already in the line by T-144h means the
-entire lookahead correction has happened before the bet is placed. The gate is
-largely a detector of "this pick was priced against a stale number".
+    fresh openers: mean CLV -0.02, mean move by T-144h +0.06
+    stale openers: mean CLV +1.62, mean move by T-144h +1.93
 
-That matters more each week, because from week 7 every pick is in the stale
-regime. The gated stale subset is still 5-1 at a real price, which is either
-something real or six games.
+Rule 1 does nothing on a fresh opener -- 6-10 at a real price. Its whole
+record is the stale half. And the stale half's CLV is not the model beating
+the market: +1.62 of CLV against +1.93 already in the line by T-144h means
+the entire lookahead correction, and then some, has happened before the bet
+is placed. The gate is largely a detector of "this pick was priced against a
+stale number".
 
-WHAT THIS INVERTS
-The earlier recommendation here was: bet all 88 flat at the opener, top up the
-gated ones. At real prices that is wrong, because the ungated base is ~50% --
-below the 52.38% break-even -- so the flat base loses money and the gate stops
-being a refinement and becomes the only part with a positive record. At
-T-144h: flat 1u on all 88 is -3.9u, adding a 0.5u top-up is -1.8u, and the 13
-gated picks alone are +4.2u. The thin thing being leaned on is 11-16 picks,
-the same cell nfl_threshold_sweep.py priced at p=0.048.
+The two staleness rows graded both ways are the clearest statement of what
+this file is about. On the stale half the gated picks read 83% at the opener
+and 50% at a price anyone could have taken.
+
+ANSWERED -- the question this section used to leave open
+It read: "the gated stale subset is still 5-1 at a real price, which is
+either something real or six games." It was six games. That cell is now
+7-7.
+
+WHAT THIS INVERTS, AND THEN INVERTS AGAIN
+The original recommendation was: bet all flat at the opener, top up the gated
+ones. This file rejected that, because at real prices the ungated base is
+~50% and the gated subset looked like the only part with a positive record.
+On 119 picks that second conclusion fails as well. At T-144h:
+
+    A  flat 1u on all 119                   58-56  50.9%   -3.3u
+    B  A plus 0.5u on the 22 gated          -3.3u + -0.5u =  -3.8u
+    C  1u on the 22 gated picks ONLY        11-11  50.0%   -1.0u
+
+C was +4.2u on 13 picks when this was written; it is -1.0u on 22. So at a
+price that was actually on offer, NOTHING in this set clears the 52.38%
+break-even -- not the flat base, not the top-up, not the gated subset alone.
+The published NFL record is a property of the opener, and the opener is not a
+price. nfl_threshold_sweep.py prices the same cell by permutation at p=0.036.
+
+Both of this file's recommendations have now been overturned by more data, in
+the same direction each time, which is the argument for sizing off the ungated
+model rather than selecting with this gate at all.
 
 A LIMIT WORTH STATING
 The 2023-25 holdout that reported 55.6% is also graded at openers, and
@@ -215,11 +246,35 @@ def accumulation(d, horizons):
     print(f"  {'final':<10}{int(fin.notna().sum()):>11}"
           f"{fin.mean():>+11.2f}{1.0:>15.0%}{1.0:>15.2f}")
     print()
-    print("  By T-48h the movement is essentially complete -- 94%, corr")
-    print("  0.97. At a REALISTIC bet time it is not: 77% by T-168h and 76%")
-    print("  by T-144h, correlation 0.78 and 0.89. Betting a week out means")
-    print("  reading the gate on about three quarters of the movement, and")
-    print("  waiting for the rest means paying for it in the price.")
+    # These lines quoted fixed numbers until 2026-12-07, by which point they
+    # contradicted the table printed directly above them: the text said 77%
+    # and 76% with corr 0.78 and 0.89, while the rows said 80% and 82% with
+    # 0.83 and 0.88. A sentence restating a computed number has to read it
+    # from the same place the table does, or it becomes a second and stale
+    # source of truth sitting three lines from the first.
+    def _at(h):
+        mv = d[f"move_t{h}"]
+        ok = mv.notna() & fin.notna()
+        if not ok.any():
+            return None, None
+        return (mv[ok].abs().sum() / fin[ok].abs().sum(),
+                mv[ok].corr(fin[ok]) if ok.sum() > 2 else float("nan"))
+
+    late = next((h for h in (48, 72, 24) if h in horizons), None)
+    if late is not None:
+        s, c = _at(late)
+        print(f"  By T-{late}h the movement is essentially complete -- "
+              f"{s:.0%}, corr {c:.2f}.")
+    early = [h for h in (168, 144) if h in horizons]
+    if early:
+        vals = [_at(h) for h in early]
+        shares = " and ".join(f"{v[0]:.0%} by T-{h}h"
+                              for h, v in zip(early, vals))
+        corrs = " and ".join(f"{v[1]:.2f}" for v in vals)
+        print(f"  At a REALISTIC bet time it is not: {shares},")
+        print(f"  correlation {corrs}. Betting a week out means reading the")
+        print(f"  gate on {vals[0][0]:.0%} of the movement, and waiting for the")
+        print("  rest means paying for it in the price.")
 
 
 def the_tradeoff(d, horizons):
@@ -405,13 +460,29 @@ def strategies(d, h=BET_HORIZON, top_up=0.5):
     print(f"     {cw}-{cl}  {cw / (cw + cl):.1%}   {c:+.1f}u")
 
     print()
-    print("  This inverts the earlier recommendation. Graded at the opener the")
-    print("  ungated set looked like a 50% base worth betting flat; at a price")
-    print("  actually available it is still ~50%, which is BELOW the 52.38%")
-    print("  break-even, so A loses and the gate stops being a sizing")
-    print("  refinement and becomes the only part carrying a positive record.")
-    print("  On 11-16 picks that is a thin thing to lean on -- and it is the")
-    print("  same cell the permutation test priced at p=0.048.")
+    # Until 2026-12-07 this asserted a fixed verdict -- that the gated subset
+    # "becomes the only part carrying a positive record" -- from a run where C
+    # was +4.2u on 13 picks. On 119 picks C is negative too, so the sentence
+    # had outlived its evidence. It now reads the verdict off the three
+    # numbers printed above it.
+    be = 1 / (1 + VIG_RETURN)
+    r_a, r_c = aw / (aw + al), cw / (cw + cl)
+    print("  Graded at the opener the ungated set looked like a base worth")
+    print("  betting flat, with the gate as a sizing refinement on top.")
+    print(f"  Break-even at -110 is {be:.2%}. At a price actually available")
+    print(f"  the flat base is {r_a:.1%} and the {len(gated)} gated picks "
+          f"are {r_c:.1%},")
+    live = [n for n, r in (("A", r_a), ("C", r_c)) if r > be]
+    if not live:
+        print("  so NEITHER clears it and A, B and C all lose money. At a")
+        print("  real price nothing in this set is above break-even, and the")
+        print("  published record is a property of the opener, not an edge.")
+    else:
+        print(f"  so {' and '.join(live)} clear it and the rest do not. On "
+              f"{len(gated)} picks that is")
+        print("  a thin thing to lean on.")
+    print("  See nfl_threshold_sweep.py for the permutation price on the")
+    print("  same cell.")
 
 
 def bet_time_grid(d, h):
