@@ -31,6 +31,35 @@ CURRENT prediction and cannot evidence what was on screen before a kickoff --
 see the migration cfb_prediction_log_append_only for why that matters and what
 the log records instead.
 
+BOWL AND PLAYOFF GAMES ARE EXTRAPOLATION -- accepted deliberately 2026-12-07
+build_cfb_dataset.py fetches seasonType="regular" in three places and drops
+anything else outright, so the models have never seen a postseason game. The
+training set is 3,791 games over six seasons with only 59 rows past week 14,
+and those are conference championships; six bowl seasons would be ~240 games.
+neutral_site=1 is 3.1% of training and never once appears with
+travel_miles=0, which is the exact combination a bowl game presents until
+CFBD publishes its postseason schedule.
+
+So every number this script produces for a bowl is an extrapolation to a game
+type with zero training examples, and the out-of-sample rates measured in
+two_rule_filter_check.py were all computed on regular-season games. None of
+that validation carries over.
+
+The call was to log them with a side anyway, because rule 1 and rule 2 are
+the actual filter on what gets bet, and this script flags nothing as
+qualifying in the first place (see above) -- a shown side is an opinion, not
+a recommendation. Measured costs of the missing metadata, for the record:
+zeroing all four venue features moves the margin a mean of 1.30 and a p95 of
+3.07 points, though neutral_site alone is nearly inert at a 0.18-point max
+swing over 3,675 real games, and travel_miles carries 1.2% of the margin
+model's importance. Whether travel matters less on bowl-length rest is not
+answerable from this data: the correlations run -0.00 to +0.09 with no trend.
+
+First-round playoff games are the exception and need no caveat -- they are
+hosted on campus by the higher seed, so they are true home games and
+neutral_site=0 is correct. Quarterfinals onward are at neutral sites, and
+those are the same games held back as conditional matchups in main().
+
 Usage:
     python log_cfb_predictions.py
     python log_cfb_predictions.py --dry-run
