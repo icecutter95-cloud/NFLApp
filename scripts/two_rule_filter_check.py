@@ -140,21 +140,38 @@ in this project, and the only one that has survived a pre-kickoff audit, a
 closing-line audit and an opener audit.
 
 WHAT TO DO WITH IT
-College: keep it. NFL: nothing, for now -- and this is a RETRACTION.
+College: keep it. NFL: the veto -- and the retraction of the veto that stood
+here between 2026-12-03 and 2026-12-07 was itself wrong, twice over.
 
-Through 2026-12-02 this section read that the half with NFL evidence behind
-it was the ADVERSE direction, line running 4+ points away from us going
-4-15 (21%), and recommended the NFL version as a veto (skip when the market
-runs away) rather than a requirement. On the complete read that cell is
-5-6, or 45.5%. The 21% was the paging bug: the losses were real rows and
-some of the wins were rows the un-ordered pagination dropped.
+That restatement withdrew this section's veto recommendation. It read the
+original figure, the line running 4+ points away from us going 4-15 (21%),
+set it against 5-6 (45.5%), and concluded the cell had evaporated. Those are
+not the same population. 4-15 was every 2026 pick, which is the right set
+for a veto, because a veto is applied to all candidates and not only to the
+ones a gate already passed; 5-6 is the qualifying subset alone. It then
+blamed the difference on the paging bug, which had nothing to do with it.
+The original was right. Measured 2026-12-07 over all 2026 graded picks:
 
-So the veto has no NFL evidence either, and this file no longer recommends
-one. nfl_threshold_sweep.py reaches the same place from its own direction --
-its veto form drops a set that goes 42.9%, not 21% -- and lands on sizing
-rather than selecting. Judge the NFL two-rule set at ~40 picks; at ~3 a week
-that is most of a season, which is itself the argument for trusting the
-college result first.
+                                   record      rate    Fisher vs the rest
+    line ran 4+ points AWAY         8-26      23.5%         p=0.0010
+    line ran 2+ points AWAY        23-55      29.5%         p=0.000002
+    everything else               174-150     53.7%
+
+Thirty points of separation, 324 picks against 34, and it reproduces at the
+original date as well: 5-16, or 23.8%, for games that kicked off before
+2026-11-03. This is the largest single effect measured anywhere in the NFL
+half of this project, and it is the one that restatement talked itself out
+of on a population mismatch.
+
+One caveat, and it is the same one the favourable direction carries: clv is
+measured at the CLOSE. So this says which picks turned out badly, not what
+to skip at the moment of betting. Making it usable means reading it at a
+horizon instead -- "the line has already run 2+ points away by T-24h, skip"
+-- which bet_time_gate.py has every piece of machinery for and which nobody
+has run.
+
+Judge the NFL two-rule set at ~40 picks; at ~3 a week that is most of a
+season, which is itself the argument for trusting the college result first.
 
 Usage:
     python scripts/two_rule_filter_check.py
