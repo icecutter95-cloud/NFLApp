@@ -54,6 +54,10 @@ from config import DATA_DIR, MODELS_DIR
 from cfb_teams import cfbd_to_key
 from score_week import supabase, fetch_all
 from fetch_cfb_odds import ANCHOR
+
+# Per-game fallback when ANCHOR does not price a game. See
+# anchor_history() for the measured basis this accepts and why.
+FALLBACK_BOOK = "fanduel"
 from build_cfb_dataset import (FEATURE_COLS, PRESEASON_COLS, INSEASON_COLS,
                                haversine)
 
@@ -199,6 +203,93 @@ def preseason_block() -> pd.DataFrame:
     return d
 
 
+def anchor_history():
+    """cfb_line_history on ONE book per game: ANCHOR where it prices the game,
+    FALLBACK_BOOK where it does not.
+
+    THE INVARIANT: for any game the anchor prices at all, the rows returned are
+    exactly the anchor's and nothing else. The fallback can only ever ADD games
+    that had no prediction, never restate one that did. Verified 2026-12-07 by
+    diffing every stored prediction across the change: zero rows moved.
+
+    Why a fallback exists. The anchor is DraftKings and must stay a single book
+    per game -- all four books in a pull share an identical recorded_at, so an
+    unfiltered "latest line" sort picks one at random, and the gate's horizons
+    were all measured on DK. But DraftKings priced only 13 of 48 bowl and
+    playoff games on 2026-12-07 against BetOnline's 48 and FanDuel's 40, so 35
+    games had real lines on the board and could not be predicted at all.
+
+    Why FanDuel and not BetOnline, which covers more: FanDuel and DraftKings
+    are the two largest public books, so their numbers answer to the same kind
+    of flow. That is a judgement, not a measurement.
+
+    What it costs, measured. Over 4,474 spreads paired at the same pull instant,
+    FanDuel sits a median of 0.00 and a mean of 0.33 points from DraftKings --
+    but 17.9% of the time a full point or more, and once six. That basis is
+    LARGER than the Action Network one log_gate_readings.py explicitly refuses
+    to use for the gate, for exactly this reason: a point of source
+    disagreement can push a market across the 1.5-point bar on its own.
+
+    What saves it is that movement is measured WITHIN one book. open_line and
+    the live line for a fallback game both come from FanDuel, so the basis
+    cancels in move_toward_us, which is what rule 1 reads. It does NOT cancel
+    in the absolute line level fed to the model, nor in CLV compared across
+    games -- so line_book is stored on every row and a record that mixes the
+    two bases must say so.
+    """
+    dk = pd.DataFrame(fetch_all("cfb_line_history", book=ANCHOR))
+    priced = set(dk["game_id"]) if not dk.empty else set()
+    fb = pd.DataFrame(fetch_all("cfb_line_history", book=FALLBACK_BOOK))
+    if not fb.empty:
+        fb = fb[~fb["game_id"].isin(priced)]
+    if fb.empty:
+        return dk
+    n = fb["game_id"].nunique()
+    print(f"  {FALLBACK_BOOK} fallback: {n} game(s) the anchor does not price")
+    return pd.concat([dk, fb], ignore_index=True)
+
+
+def _schedule_rows() -> list:
+    """CFBD games for the season, BOTH season types.
+
+    seasonType="regular" alone returned nothing for bowl and playoff games, so
+    every one of them fell through the "no CFBD schedule row" guard in main()
+    and had neutral_site, conference_game, travel_miles, elev_change and
+    is_dome filled with 0. That told the margin model the bracket's nominal
+    home team was playing a true home game, at sea level, having travelled
+    nowhere. EVERY bowl game is neutral-site, so the error ran one way -- in
+    favour of the designated home side -- across the entire slate, and a
+    home-field edge is worth more than the 1.5-point bar rule 1 is measured
+    on. Found 2026-12-07.
+
+    CFBD files conference championships under "regular" (see the rematch
+    collapse in main()) and bowls and the playoff under "postseason", so both
+    calls are needed. On 2026-12-02 postseason returned zero games; by
+    2026-12-07 it carried the full bowl slate.
+
+    A postseason failure is tolerated rather than fatal. This call is new, it
+    runs on a 3-hourly cron, and a regular-season board that worked yesterday
+    must not start failing because an endpoint never called before is down.
+    429 still propagates, so main()'s quota handling is unchanged.
+    """
+    rows = list(get("/games", year=SEASON, seasonType="regular"))
+    try:
+        post = list(get("/games", year=SEASON, seasonType="postseason"))
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 429:
+            raise
+        print(f"  CFBD postseason schedule unavailable ({e}) -- bowl games "
+              f"will have no venue features this run")
+        return rows
+    except Exception as e:
+        print(f"  CFBD postseason schedule unavailable ({e}) -- bowl games "
+              f"will have no venue features this run")
+        return rows
+    print(f"  CFBD schedule: {len(rows)} regular + {len(post)} postseason")
+    rows.extend(post)
+    return rows
+
+
 def venue_block() -> tuple:
     v = pd.DataFrame([{"venue_id": x.get("id"), "lat": x.get("latitude"),
                        "lon": x.get("longitude"), "elevation": x.get("elevation"),
@@ -213,7 +304,7 @@ def venue_block() -> tuple:
                        # Needed to tell a championship rematch from the
                        # regular-season meeting; see the collapse in main().
                        "start_date": x.get("startDate")}
-                      for x in get("/games", year=SEASON, seasonType="regular")])
+                      for x in _schedule_rows()])
     g["home_team"] = g.home_raw.map(cfbd_to_key)
     g["away_team"] = g.away_raw.map(cfbd_to_key)
     return g.dropna(subset=["home_team", "away_team"]), v
@@ -282,7 +373,7 @@ def write_prediction_log(rows, model_h, code_v):
     # recorded_at (Postgres now() is transaction time), so an unfiltered
     # sort_values("recorded_at") + .iloc[-1] below would take an
     # arbitrary book as "the live line".
-    hist = pd.DataFrame(fetch_all("cfb_line_history", book=ANCHOR))
+    hist = anchor_history()
     live = {}
     if not hist.empty:
         hist = hist.sort_values("recorded_at")
@@ -332,6 +423,7 @@ def write_prediction_log(rows, model_h, code_v):
             "away_team": r["away_team"], "commence_time": r["commence_time"],
             "hours_to_kickoff": (None if pd.isna(kick) else
                                  round((kick - now).total_seconds() / 3600, 2)),
+            "line_book": r.get("line_book"),
             "open_line": _num(r["open_line"]),
             "predicted_movement": _num(r["predicted_movement"]),
             "projected_value": _num(r["projected_value"]),
@@ -378,7 +470,7 @@ def main():
     # sort_values("recorded_at") further down picks the opener, and with
     # four books tied on recorded_at it would pick one at random,
     # silently restating every graded college number.
-    lines = pd.DataFrame(fetch_all("cfb_line_history", book=ANCHOR))
+    lines = anchor_history()
     if lines.empty:
         print("No rows in cfb_line_history — run fetch_cfb_odds.py first")
         return
@@ -431,6 +523,10 @@ def main():
     lines = lines.sort_values("recorded_at")
     weekly = lines[lines["lead_days"] <= WEEKLY_OPEN_WINDOW_DAYS]
     games = weekly.groupby(KEY, as_index=False).first()
+    # The book the opener was read from, carried through to the stored row so a
+    # record spanning both bases can be split apart later. anchor_history()
+    # guarantees one book per game, so .first() cannot straddle two.
+    games["line_book"] = games["book"]
     skipped_early = (lines.groupby(KEY).ngroups - games.groupby(KEY).ngroups)
     if skipped_early:
         # A game whose board has not posted inside the window has no actionable
@@ -479,6 +575,50 @@ def main():
     if games.empty:
         print("  no upcoming games on the board")
         return
+
+    # CONDITIONAL MATCHUPS -- the playoff is priced before its participants
+    # are known, and a prediction on a game that cannot be played is worse
+    # than no prediction at all.
+    #
+    # Books list BOTH possible opponents for a bracket slot. On 2026-12-07
+    # MIAMI_FL @ UTAH and TEXAS_TECH @ UTAH were both priced for 12-31, one
+    # for each side of TEXAS_TECH @ MIAMI_FL on 12-19; likewise BYU/INDIANA @
+    # GEORGIA, IOWA/TENNESSEE @ NOTRE_DAME and BOISE_ST/TEXAS @ WAKE_FOREST.
+    # Exactly one of each pair will be played. Nothing downstream knows a game
+    # can be cancelled by another game's result, so the dead one shows on the
+    # board as a live pick and then sits ungraded forever -- ESPN never returns
+    # a result for a game that did not happen.
+    #
+    # No team plays twice inside MEETING_GAP_DAYS, so a team appearing in two
+    # upcoming games that close together is proof the slate is conditional.
+    # Drop EVERY game in the cluster, not just one: which survives is exactly
+    # what is not yet known.
+    #
+    # Self-healing and fail-safe. Once the first round is played the book drops
+    # the dead matchup and the survivor predicts on the next run. If a book
+    # leaves both listed, this keeps waiting -- erring toward no pick, which is
+    # the safe direction.
+    appearances = pd.concat([
+        games[["game_id", "ct"]].assign(team=games["home_team"]),
+        games[["game_id", "ct"]].assign(team=games["away_team"])])
+    conditional = set()
+    for team, grp in appearances.groupby("team"):
+        if len(grp) < 2:
+            continue
+        g = grp.sort_values("ct").reset_index(drop=True)
+        for i in range(len(g) - 1):
+            if g["ct"][i + 1] - g["ct"][i] <= pd.Timedelta(days=MEETING_GAP_DAYS):
+                conditional.update([g["game_id"][i], g["game_id"][i + 1]])
+    if conditional:
+        held = games[games["game_id"].isin(conditional)]
+        print(f"  {len(held)} conditional matchup(s) held back -- participants "
+              f"not decided yet:")
+        for _, g in held.sort_values("ct").iterrows():
+            print(f"    {g['away_team']} @ {g['home_team']} ({g['ct']:%m-%d})")
+        games = games[~games["game_id"].isin(conditional)].reset_index(drop=True)
+        if games.empty:
+            print("  every upcoming game is conditional; nothing to predict")
+            return
     print(f"CFB: {len(games)} upcoming games with a line")
 
     # A quota outage with nothing cached is an external condition, not a code
@@ -730,6 +870,12 @@ def main():
                     "margin_disagreement": None,
                     "predicted_side": side, "taken_line": float(line),
                     "predicted_at": now_iso})
+
+    # Which book each number came from. Stamped here rather than inside the
+    # two rows.append blocks so a third block can never be added without it.
+    book_of = dict(zip(games["game_id"], games["line_book"]))
+    for r in rows:
+        r["line_book"] = book_of.get(r["game_id"])
 
     print(f"  CFBD calls: {_cache_stats['miss']} live, "
           f"{_cache_stats['hit']} cached, {_cache_stats['stale']} served stale")
