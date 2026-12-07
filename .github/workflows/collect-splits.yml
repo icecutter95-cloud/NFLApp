@@ -12,9 +12,16 @@ name: Collect Betting Splits
 # connection, TB@DAL spread 35/65 money 42/58 from both. Both fetchers now use
 # the API path, so both run here.
 #
-# collect_splits.bat still works and is kept as a fallback: if Action Network
-# ever starts blocking GitHub's ranges too, that task is the way back in with
-# no code change.
+# collect_splits.bat is NOT a fallback, despite what this comment said until
+# 2026-12-07. The bat file corrected itself on 2026-11-20 and this header did
+# not follow. Re-measured 2026-12-07 over 14 days on cfb_line_history's
+# recorded_at: 04:00 and 16:00 UTC are the only hours with 14/14 daily
+# coverage, all 28 of those pulls are the scheduled task's and none are CI's,
+# while every other hour lands 1-9 days of 14 on GitHub's ~1/3 delivery. The
+# task is a primary path and the only line pull in its two slots.
+#
+# It remains the way back in with no code change if Action Network ever starts
+# blocking GitHub's ranges too.
 
 on:
   workflow_dispatch:
