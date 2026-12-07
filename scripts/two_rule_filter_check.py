@@ -16,19 +16,40 @@ WHAT IT FOUND (restated 2026-12-03; first run 2026-11-03)
     rule 1 only            64.2%  (n=218, p=0.000)      64.4%  (n=45,  p=0.072)
     both rules             68.2%  (n=110, p=0.000)      76.2%  (n=21,  p=0.027)
 
-Both columns were restated on 2026-12-03 and neither matches what this file
-first reported. Two upstream bugs, both of them silent:
+CORRECTION, 2026-12-07. A restatement on 2026-12-03 blamed these changes on
+two upstream bugs -- fetch_all paging without an ORDER BY, and kickoffs
+stored 4-5 hours early. That attribution was WRONG and is withdrawn.
 
-  score_week.fetch_all paged without an ORDER BY, so a multi-page table came
-  back with the right ROW COUNT and up to a fifth of its rows replaced by
-  duplicates of others -- and the count is the only thing any caller checked.
-  CFB's verified sample went 322 -> 713 once the read was deterministic.
+Restricting the verified set to games that kicked off before 2026-11-03, the
+original run's own date, reproduces the original row exactly: n=322, no
+filter 52.2%, both rules 76.0% on n=50. The paging bug moved none of it. The
+old un-ordered read was re-run on 2026-12-07 against every exposed table,
+nfl_td_props at 345 pages included, and lost zero rows on all of them.
 
-  _build_game_time wrote NFL kickoffs 4-5 hours early: ET wall clock with no
-  offset, which Postgres resolved in UTC. "The last pre-kick split" was
-  therefore read at a median 4.2h before kickoff instead of 2.1h. Fixed in
-  the same pass, with clv_tracking, line_predictions and nfl_gate_readings
-  backfilled; no grading changed.
+The bug is real -- it was caught on 2026-12-02 returning 25,887 distinct rows
+of 31,594 on cfb_line_history, hiding 154 missing games behind duplicates --
+but it is non-deterministic and did not fire on the reads behind these
+numbers. The kickoff-offset fix was real too and is measured, but small: it
+moved the non-qualifying both-rules cell 68.0% -> 70.8% and left the
+qualifying column untouched.
+
+So what moved these numbers was five weeks of football, and what it did to
+the college result is worse than a bug would have been. Split at 2026-11-03
+(measured 2026-12-07, n=728; the table above is dated 2026-12-03, n=713, and
+the difference is conference championship weekend):
+
+                        no filter        rule 1          both rules
+    through 11-03    52.2% (n=322)   66.0% (n=103)    76.0% (n=50)
+    since   11-03    50.0% (n=406)   63.6% (n=118)    62.9% (n=62)
+
+The college gate's headline cell ran 62.9% on 62 genuinely out-of-sample
+picks, down thirteen points, p=0.056 -- still clear of break-even, no longer
+anything like three in four. This file's own warning was "one season, one
+ten-week window, no out-of-sample split"; the first real split arrived and
+cost it thirteen points.
+
+The NFL went the other way on its 31 new picks -- no filter 67.7%, both
+rules 5-1 -- which is six games and is not evidence of anything.
 
 The first run dismissed the NFL cell as "14 picks, proves nothing either
 way". It is now 21 picks at p=0.027, so sample size alone no longer disposes

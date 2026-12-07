@@ -12,11 +12,13 @@ The permutation is seeded, so every number in this docstring reproduces.
 
 WHAT THE GRID SHOWED (2026 NFL qualifying picks, n=119)
 Smooth and monotone in both directions, which normally argues against noise.
-Restated 2026-12-03 after two upstream bugs were fixed: fetch_all paged
-without an ORDER BY, which took the sample from 88 to 119, and
-_build_game_time wrote kickoffs 4-5 hours early, which had the ticket
-percentages read a median 4.2h out instead of 2.1h. Both are documented in
-two_rule_filter_check.py.
+Restated 2026-12-03. A note here blamed the sample going from 88 to 119 on
+the fetch_all paging bug; that was wrong and is withdrawn (2026-12-07).
+Exactly 88 of today's 119 qualifying graded picks kicked off before
+2026-11-12, the date of the original run, so the growth is new football and
+nothing else. The paging bug is real but did not fire on these reads, and the
+kickoff-offset fix left this column unchanged. See the correction at the top
+of two_rule_filter_check.py.
 
     move >=      any tix   <60     <55     <50     <45     <40
     any          55%(119)  53%(72) 53%(66) 49%(55) 49%(41) 50%(34)
