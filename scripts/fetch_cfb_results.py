@@ -37,7 +37,7 @@ import requests
 warnings.filterwarnings("ignore")
 
 from cfb_teams import to_key, cfbd_to_key
-from score_week import supabase
+from score_week import supabase, fetch_all
 
 ESPN = ("https://site.api.espn.com/apis/site/v2/sports/football/"
         "college-football/scoreboard")
@@ -86,9 +86,16 @@ def espn_games(day):
 def main():
     dry = "--dry-run" in sys.argv
 
-    board = (supabase.table("cfb_predictions")
-             .select("game_id, season, home_team, away_team, commence_time")
-             .eq("bet_type", "spread").execute().data or [])
+    # fetch_all, NOT a bare .select(). A bare select caps at 1000 rows with
+    # no pagination and no error, so once the spread board passes 1000 games
+    # the tail is silently never graded -- those games just read as "not final
+    # yet" forever, which looks like ESPN being slow rather than a bug.
+    #
+    # 745 rows on 2026-12-07, so nothing has been lost yet. Same bug
+    # fetch_cfb_splits.py already hit on this same table.
+    board = fetch_all("cfb_predictions",
+                      "game_id, season, home_team, away_team, commence_time",
+                      bet_type="spread")
     if not board:
         print("No CFB predictions to grade")
         return

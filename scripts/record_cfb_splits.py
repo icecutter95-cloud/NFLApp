@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 warnings.filterwarnings("ignore")
 
 from cfb_teams import to_key, cfbd_to_key
-from score_week import supabase
+from score_week import supabase, fetch_all
 
 TOL = 3          # percentages are rounded on the page; allow a little slack
 
@@ -82,9 +82,18 @@ def main():
     source = payload.get("source", "action_network")
     bet_type = payload.get("bet_type", "spread")
 
-    board = (supabase.table("cfb_predictions")
-             .select("game_id, home_team, away_team, commence_time, open_line")
-             .eq("bet_type", bet_type).execute().data or [])
+    # fetch_all, NOT a bare .select(). A bare select caps at 1000 rows with
+    # no pagination and no error, so a board past that silently loses its
+    # tail -- and every capture for a missing game is reported as "not on the
+    # board" and dropped. These are hand-read numbers that cannot be
+    # re-derived, so the failure is unrecoverable rather than merely stale.
+    #
+    # 745 rows per bet_type on 2026-12-07, so this has never fired here.
+    # fetch_cfb_splits.py hit exactly this bug on this table once totals were
+    # logged: 1,000 of 1,708 rows came back and 58 games went unmatched.
+    board = fetch_all("cfb_predictions",
+                      "game_id, home_team, away_team, commence_time, open_line",
+                      bet_type=bet_type)
     by_pair = {(g["home_team"], g["away_team"]): g for g in board}
     print(f"board: {len(board)} games")
 
