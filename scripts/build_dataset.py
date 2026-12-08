@@ -1,8 +1,9 @@
 """
 Phase 1 — Step 3: Merge team metrics + schedule lines into a unified training dataset.
 
-Primary line source: nfl_data_py schedules (spread_line, total_line columns from nflverse).
-Fallback: PFR scraped lines (pfr_lines_all.parquet).
+Line source: nfl_data_py schedules (spread_line, total_line, from nflverse).
+There is only one. pfr_lines_all.parquet is a disk snapshot of those same
+columns, not a second opinion -- see add_closing_lines.
 
 Output: data/historical_dataset.parquet
   - One row per game
@@ -121,19 +122,59 @@ def merge_team_metrics(sched: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFra
 # ---------------------------------------------------------------------------
 
 def add_closing_lines(df: pd.DataFrame) -> pd.DataFrame:
+    """Attach the closing spread and total, normalised to book convention.
+
+    The pfr_* columns are NOT a second source. scrape_pfr_lines.py does not
+    scrape pro-football-reference -- it calls the same import_schedules() used
+    here and renames the columns. So the .fillna() below cannot rescue a row
+    on a normal run: when the primary is null the "fallback" is null in the
+    same row, from the same call. Measured 2026-12-08, it had rescued 0 rows
+    in any season, ever, and matched the primary in 1,942 of 1,942 joined rows
+    at max abs difference 0.000000.
+
+    It is kept for the one case where it is not a no-op: if import_schedules
+    stops returning spread_line at all, the `in df.columns` branches fall
+    through to a SNAPSHOT ON DISK and the build still has lines for whatever
+    seasons it covers. nflverse broke under this project once already
+    (habitatring 404, 2026-11-28), so an offline copy earns its keep -- but
+    only for the seasons it holds, which is why the coverage is now printed
+    instead of assumed. It held 2018-2024 while training ran to 2025.
+    """
     pfr_path = DATA_DIR / "pfr_lines_all.parquet"
     if pfr_path.exists():
         pfr = pd.read_parquet(pfr_path)[["season", "week", "home_team", "away_team",
                                           "pfr_spread_home", "pfr_total"]]
+        snap = sorted(int(s) for s in pfr.season.unique())
+        need = sorted(int(s) for s in df.season.unique())
+        gaps = [s for s in need if s not in snap]
+        print(f"  line snapshot covers {snap[0]}-{snap[-1]}"
+              + (f" — NO BACKSTOP for {', '.join(str(s) for s in gaps)}"
+                 if gaps else " (every season in this build)"))
         df = df.merge(pfr, on=["season", "week", "home_team", "away_team"], how="left")
     else:
-        print("  WARNING: pfr_lines_all.parquet not found — run scrape_pfr_lines.py first")
+        print("  WARNING: pfr_lines_all.parquet not found — no line backstop "
+              "at all. Run scrape_pfr_lines.py.")
         df["pfr_spread_home"] = np.nan
         df["pfr_total"] = np.nan
 
-    # Primary source from nfl_data_py schedule, fallback to PFR
+    # Primary: the live schedule call. The fallback only does anything if the
+    # column is absent outright -- see the docstring.
+    using_snapshot = "spread_line" not in df.columns
+    if using_snapshot:
+        print("  spread_line ABSENT from the schedule frame — falling back to "
+              "the on-disk snapshot. This is the outage case the snapshot "
+              "exists for; check nfl_schedule.import_schedules.")
     raw_spread = df["spread_line"].fillna(df["pfr_spread_home"]) if "spread_line" in df.columns else df["pfr_spread_home"]
     df["closing_total"] = df["total_line"].fillna(df["pfr_total"]) if "total_line" in df.columns else df["pfr_total"]
+
+    # Name the games with no line, by season. They are dropped ~80 lines later
+    # in a count that does not say which or why.
+    no_line = raw_spread.isna() | df["closing_total"].isna()
+    if no_line.any():
+        per = df.loc[no_line].groupby("season").size()
+        print("  NO LINE for "
+              + ", ".join(f"{int(s)} x{int(n)}" for s, n in per.items())
+              + " — these drop out of training below")
 
     # ---- SIGN NORMALISATION (critical) ----------------------------------
     # nflverse `spread_line` uses POSITIVE = home favored, which is the
