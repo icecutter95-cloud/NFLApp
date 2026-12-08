@@ -31,7 +31,7 @@ import pandas as pd
 
 warnings.filterwarnings("ignore")
 
-from config import DATA_DIR, CURRENT_SEASON
+from config import DATA_DIR, CURRENT_SEASON, PBP_MAX_AGE_DAYS
 from score_week import supabase, fetch_all, ts
 
 COLS = ["game_id", "season", "week", "home_team", "away_team",
@@ -42,10 +42,14 @@ PBP_CACHE_TTL_HOURS = 6
 
 
 def load_pbp(season: int) -> pd.DataFrame:
-    """Cached parquet, but NEVER a stale one for a season still being played.
+    """Cached parquet, but never a stale one.
 
-    A finished season's play-by-play is immutable, so its cache is good
-    forever. The season being bet is not. The old unconditional "cached
+    Two limits, because there are two ways this file goes wrong. The season
+    being bet gains plays every week, so its cache gets PBP_CACHE_TTL_HOURS.
+    A finished season's games never change but its nflverse file does -- they
+    rebuild the EPA and win-probability models and republish history -- so it
+    gets PBP_MAX_AGE_DAYS. Neither is cached forever. The old unconditional
+    "cached
     parquet if present" served whatever snapshot happened to be on disk: on
     2026-12-08 that was a 2026-10-08 file holding weeks 1-4, so grading
     re-upserted 267 week-1-4 rows, printed "wrote 267 result rows", and left
@@ -64,10 +68,16 @@ def load_pbp(season: int) -> pd.DataFrame:
     fresh = False
     if f.exists():
         age_h = (time.time() - f.stat().st_mtime) / 3600.0
-        fresh = season < CURRENT_SEASON or age_h < PBP_CACHE_TTL_HOURS
-        if not fresh:
+        live = season >= CURRENT_SEASON
+        fresh = age_h < (PBP_CACHE_TTL_HOURS if live
+                         else PBP_MAX_AGE_DAYS * 24)
+        if not fresh and live:
             print(f"  pbp cache for the live season is {age_h:.0f}h old "
                   f"(TTL {PBP_CACHE_TTL_HOURS}h) -- re-downloading")
+        elif not fresh:
+            print(f"  pbp cache for {season} is {age_h / 24:.0f}d old "
+                  f"(limit {PBP_MAX_AGE_DAYS}d; nflverse republishes "
+                  f"finished seasons) -- re-downloading")
     if fresh:
         d = pd.read_parquet(f, columns=COLS)
     else:

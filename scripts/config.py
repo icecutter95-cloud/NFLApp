@@ -32,6 +32,25 @@ TEST_SEASON = 2025                             # confirmed — now part of train
 ALL_HISTORICAL_SEASONS = list(range(2018, 2026))  # 2018–2025 (includes completed 2025 season)
 CURRENT_SEASON = 2026                          # upcoming season for live projections
 
+# How long a FINISHED season's play-by-play cache may be served before it is
+# re-downloaded. "A finished season never changes" is true of the games played
+# and false of the file: nflverse rebuilds its EPA and win-probability models
+# and republishes history, so a cache that is merely old is also wrong.
+#
+# Measured 2026-12-08. Caches written 2026-05-21 gave KC 2018 week 5
+# epa_off_adj_l4 = 0.245813 and every historical season a standard deviation
+# roughly 20% too high. Re-downloading reproduced the served Supabase table to
+# six decimals (0.203551, and mean/sd/raw across all eight seasons). The code
+# was byte-identical throughout -- only the upstream file had moved. Local
+# training inputs had disagreed with the live board since May and nothing
+# said so.
+#
+# 30 days bounds the drift to about one revision cycle. Revisions are
+# infrequent, so the cost of being wrong in this direction is one download a
+# month; the cost of being wrong in the other direction is training on
+# features that no longer match the ones being bet.
+PBP_MAX_AGE_DAYS = 30
+
 # ---------------------------------------------------------------------------
 # Home field advantage
 # ---------------------------------------------------------------------------

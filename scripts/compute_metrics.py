@@ -19,6 +19,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 import warnings
 import numpy as np
 import pandas as pd
@@ -51,7 +52,8 @@ class SeasonNotPlayedYet(RuntimeError):
     skip the season rather than aborting the whole run.
     """
 
-from config import DATA_DIR, ALL_HISTORICAL_SEASONS, CURRENT_SEASON
+from config import (DATA_DIR, ALL_HISTORICAL_SEASONS, CURRENT_SEASON,
+                    PBP_MAX_AGE_DAYS)
 
 
 # ---------------------------------------------------------------------------
@@ -770,17 +772,27 @@ def build_rolling_metrics(game_level: pd.DataFrame, season: int) -> pd.DataFrame
 def _load_pbp(season: int) -> pd.DataFrame:
     """Download PBP for a season and cache it locally as Parquet.
 
-    A finished season never changes, so caching it is free. The CURRENT season
-    gains a week of plays every week, so a cache hit would freeze it at
-    whatever week it was first written -- the same staleness that left
-    team_metrics with no 2026 rows at all, one layer further down. The
+    The CURRENT season gains a week of plays every week, so a cache hit would
+    freeze it at whatever week it was first written -- the same staleness that
+    left team_metrics with no 2026 rows at all, one layer further down. The
     in-progress season is always re-downloaded.
+
+    A finished season's GAMES never change. Its nflverse FILE does: they
+    rebuild the EPA and win-probability models and republish history, which
+    moves every derived metric. So a finished season is cached for at most
+    PBP_MAX_AGE_DAYS -- see config.py for what serving a seven-month-old
+    cache cost.
     """
     cache_path = DATA_DIR / f"pbp_{season}.parquet"
     if cache_path.exists() and season != CURRENT_SEASON:
-        print(f"  Loading {season} PBP from local cache...")
-        return pd.read_parquet(cache_path)
-    if cache_path.exists():
+        age = _cache_age_days(cache_path)
+        if age <= PBP_MAX_AGE_DAYS:
+            print(f"  Loading {season} PBP from local cache ({age:.0f}d old)...")
+            return pd.read_parquet(cache_path)
+        print(f"  {season} PBP cache is {age:.0f}d old, over the "
+              f"{PBP_MAX_AGE_DAYS}d limit — nflverse republishes finished "
+              f"seasons, so re-downloading")
+    elif cache_path.exists():
         print(f"  {season} is in progress — re-downloading PBP rather than "
               f"serving a cache from week {_cached_week(cache_path)}")
     print(f"  Downloading {season} PBP from nfl_data_py (first run, this takes a few minutes)...")
@@ -804,6 +816,11 @@ def _load_pbp(season: int) -> pd.DataFrame:
     pbp.to_parquet(cache_path, index=False)
     print(f"  Cached -> {cache_path.name}")
     return pbp
+
+
+def _cache_age_days(path) -> float:
+    """Age of a cache file in days, by mtime."""
+    return (time.time() - path.stat().st_mtime) / 86400.0
 
 
 def _cached_week(path) -> str:
