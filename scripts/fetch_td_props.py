@@ -19,7 +19,11 @@ so this records every book's price and lets the analysis decide. It never
 stores a "best price" as if it were the market.
 
 Cost: 1 credit per market per event. Both markets for a 16-game slate is 32
-credits, so an hourly job is ~5,400/week against the 51,000 we hold.
+credits, so an hourly job is ~5,400/week. The balance is not a constraint:
+x-requests-remaining read 4,971,628 on 2026-12-08. This docstring, the
+capture-td-props cron comment and the workflows README all said "51,000" until
+then -- wrong by about 97x, and each had been reasoning about cost against it.
+The header is printed on every run; trust that, not a number written down.
 
 Writes only when a price has CHANGED since that player's last row at that
 book -- otherwise an hourly job appends ~7,000 identical rows a day.

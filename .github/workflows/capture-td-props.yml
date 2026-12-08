@@ -18,8 +18,11 @@ on:
     # Every 2 hours. Prop prices move far more than spreads and move late on
     # injury news, so a daily pass would miss most of what this table exists to
     # record. Cost is 1 credit per market per game: both markets across a
-    # 16-game slate is 32 credits, so 12 passes a day is ~2,700/week against
-    # the ~51,000 remaining. Offset to :15 so it does not collide with the
+    # 16-game slate is 32 credits, so 12 passes a day is ~2,700/week -- but
+    # only ~2.3 of those 12 passes are ever delivered (see README.md), and the
+    # balance is not a constraint anyway: x-requests-remaining read 4,971,628
+    # on 2026-12-08, not the ~51,000 this comment claimed until then.
+    # Offset to :15 so it does not collide with the
     # hourly refresh-odds pg_cron job at :00.
     - cron: '15 */2 * * *'
     # Grading runs once a day, not every pass: in CI there is no cached parquet

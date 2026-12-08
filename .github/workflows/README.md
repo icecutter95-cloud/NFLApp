@@ -141,6 +141,13 @@ Measured, so that nobody pays to fix a problem that is not there:
   average **8.3h, max 12h, and not one gap in 14 days honoured the configured
   3h**. The CFB close lands 3.28h pre-kickoff (median 3.03, worst 7.5) against
   the NFL's 0.75h -- worth ~0.09 points by the number above.
+* **TD props: the one place frequency genuinely matters, and the reason
+  `fetch_td_props.py` was duplicated on 2026-12-08.** Do not read the NFL odds
+  bullet above as covering props. In the four hours between the 18:00 and 22:00
+  captures on 2026-12-08, **960 of 2,941 quoted prices had moved -- 33%** --
+  against a DraftKings spread that changes in 2.7% of consecutive *hourly*
+  snapshots. Props reprice on injury news and they reprice hard, so a 6-14h
+  gap genuinely loses the opener.
 * **Gate readings: 2-3 per day, not the 12 the 2-hourly cron implies.** This
   degrades an audit trail that nothing reads yet; it resolves "when did the gate
   first fire" to ~8h instead of ~2h, on a question answered once per bet at a
@@ -211,7 +218,16 @@ timestamp on `open`**. A price first seen 10h after it posted is recorded as
 the opener at the moment it was seen, and `screen_bet_timing.py` values the
 first 6 hours at ~+1.55 CLV. Halving the worst-case sighting delay is the whole
 return; the row count barely moves. Cost is 32 Odds API credits a pass, ~525 a
-week against ~51,000 remaining.
+week -- against a balance of 4,971,628, read from `x-requests-remaining` on
+2026-12-08. An earlier version of this line, the `fetch_td_props` docstring and
+the `capture-td-props` cron comment all said "~51,000 remaining", wrong by
+~97x.
+
+First run, 2026-12-08T22:08, dispatched by hand: 15 games, 30 credits, 2,941
+prices from 8 books, **1,099 rows written (139 open, 960 moves)**. Capture
+hours before it: 12-06T03, 13, 21, 12-07T03, 15, 12-08T05, 18 -- gaps of
+6-14h. The new path landed at 22:00, four hours after the 18:00 one, which is
+the whole point.
 
 It runs *before* the model download and the CLV log in `log-clv.yml` and
 tolerates its own failure, so neither tenant can cost the other anything: it
