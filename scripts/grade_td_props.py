@@ -23,6 +23,7 @@ Usage:
 """
 
 import sys
+import time
 import warnings
 
 import numpy as np
@@ -37,15 +38,52 @@ COLS = ["game_id", "season", "week", "home_team", "away_team",
         "touchdown", "td_player_id", "td_player_name", "td_team"]
 
 
+PBP_CACHE_TTL_HOURS = 6
+
+
 def load_pbp(season: int) -> pd.DataFrame:
-    """Cached parquet if present, else fetch and cache it."""
+    """Cached parquet, but NEVER a stale one for a season still being played.
+
+    A finished season's play-by-play is immutable, so its cache is good
+    forever. The season being bet is not. The old unconditional "cached
+    parquet if present" served whatever snapshot happened to be on disk: on
+    2026-12-08 that was a 2026-10-08 file holding weeks 1-4, so grading
+    re-upserted 267 week-1-4 rows, printed "wrote 267 result rows", and left
+    week 13 ungraded. Nothing was corrupted -- the (game_id, player_id)
+    upsert key made the rewrite idempotent -- but the run reported success
+    and graded nothing, which is the failure this project keeps paying for.
+
+    CI never hit it because data/ is gitignored, so there is no cache there
+    and every CI run downloads a fresh season. The bug was local-only and
+    therefore invisible to every workflow log.
+
+    The printed week range is part of the fix, not decoration: a stale read
+    that announces what it covers cannot be mistaken for a complete one.
+    """
     f = DATA_DIR / f"pbp_{season}.parquet"
+    fresh = False
     if f.exists():
-        return pd.read_parquet(f, columns=COLS)
-    import nfl_data_py as nfl
-    d = nfl.import_pbp_data([season], downcast=True, cache=False)
-    d.to_parquet(f)
-    return d[COLS]
+        age_h = (time.time() - f.stat().st_mtime) / 3600.0
+        fresh = season < CURRENT_SEASON or age_h < PBP_CACHE_TTL_HOURS
+        if not fresh:
+            print(f"  pbp cache for the live season is {age_h:.0f}h old "
+                  f"(TTL {PBP_CACHE_TTL_HOURS}h) -- re-downloading")
+    if fresh:
+        d = pd.read_parquet(f, columns=COLS)
+    else:
+        import nfl_data_py as nfl
+        raw = nfl.import_pbp_data([season], downcast=True, cache=False)
+        raw.to_parquet(f)
+        d = raw[COLS]
+
+    wk = d["week"].dropna()
+    where = "cached" if fresh else "downloaded"
+    if wk.empty:
+        print(f"  pbp {season}: no weeks in the play-by-play ({where})")
+    else:
+        print(f"  pbp {season}: weeks {int(wk.min())}-{int(wk.max())}, "
+              f"{d.game_id.nunique()} games ({where})")
+    return d
 
 
 def imp(american) -> np.ndarray:

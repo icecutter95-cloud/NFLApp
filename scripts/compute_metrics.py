@@ -335,9 +335,23 @@ def compute_ngs(season: int) -> pd.DataFrame:
     NGS covers 2018+ — unlike FTN charting, which starts in 2022 and therefore
     can't be used with a 2018-2022 training window.
     """
+    # Same rule as load_pbp_cached below, and for the same reason: a finished
+    # season's NGS is immutable, the season being bet is not. This cache had
+    # NO current-season exception, so ngs_2026.parquet -- written 2026-10-08
+    # with weeks 1-4 -- would have been served to a week-13 rebuild. The merge
+    # at the call site is how="left", so weeks 5-13 would have taken NaN for
+    # all seven ngs_* features and the upload would have overwritten the good
+    # values CI had already computed. Found 2026-12-08 while rebuilding after
+    # week 13; the same bug was fixed the same day in grade_td_props.load_pbp.
+    #
+    # CI never hit any of the three: data/ is gitignored, so a runner has no
+    # cache to go stale. Every instance was local-only and silent.
     cache = DATA_DIR / f"ngs_{season}.parquet"
-    if cache.exists():
+    if cache.exists() and season != CURRENT_SEASON:
         return pd.read_parquet(cache)
+    if cache.exists():
+        print(f"  NGS: {season} is in progress — refetching rather than "
+              f"serving a cache through week {_cached_week(cache)}")
 
     def agg(kind, weight_col, spec):
         try:
