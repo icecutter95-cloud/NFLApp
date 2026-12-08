@@ -192,6 +192,34 @@ and deliberately not in `log-cfb.yml`: there a failed odds pull should stop the
 run, because the predictions after it would be meaningless, whereas here the
 NFL gate readings come afterwards and must not be skipped for it.
 
+`scripts/fetch_td_props.py` got its second path on 2026-12-08, in
+`log-clv.yml`, chosen deliberately for the *other* pair: `capture-td-props` is
+released with `collect-splits` and `log-clv` with `log-cfb`, and the two pairs
+alternate, so a script in both is served at every wake instead of every other
+one. Expected ~2.35 passes a day to ~4.7.
+
+The property that makes this safe is worth stating because it is not the same
+one as `cfb_line_history`'s. `nfl_td_props` is written with a plain `insert`,
+but the script is **change-only**: it reads the latest price per
+`(event_id, market, book, player)`, skips every row whose price is unchanged,
+and tags the rest `open` on first sighting or `move` after. So the second path
+cannot duplicate a row, cannot overwrite an opener, and in the common case
+writes nothing at all.
+
+Which means the extra pass does not buy more rows -- it buys a **tighter
+timestamp on `open`**. A price first seen 10h after it posted is recorded as
+the opener at the moment it was seen, and `screen_bet_timing.py` values the
+first 6 hours at ~+1.55 CLV. Halving the worst-case sighting delay is the whole
+return; the row count barely moves. Cost is 32 Odds API credits a pass, ~525 a
+week against ~51,000 remaining.
+
+It runs *before* the model download and the CLV log in `log-clv.yml` and
+tolerates its own failure, so neither tenant can cost the other anything: it
+needs no model, and `nfl_td_props` is read by nothing in the spread/total
+pipeline. `log-clv.yml` had no `continue-on-error` step before this and so had
+no `Report tolerated failures` guard; it has one now, for the reason in the
+section below it.
+
 ### Do not compare a line from one source against a line from another
 
 The splits carry `line_at_capture`, which is Action Network's consensus, not
@@ -243,8 +271,11 @@ that reads those outcomes and fails the run if one of them failed.
 | collect-splits.yml | NFL splits, College lines, College splits |
 | capture-td-props.yml | Grade finished games, Measurement harness |
 | log-cfb.yml | Fetch public betting splits |
+| log-clv.yml | Capture touchdown prices (added 2026-12-08) |
 
-The other five workflows have no `continue-on-error` and need nothing.
+The other four workflows have no `continue-on-error` and need nothing. Adding a
+tolerated step to a workflow means adding this guard to it in the same change
+-- `log-clv.yml` acquired both together.
 
 This keeps the tolerance and drops only the silence. The guard is the LAST
 step, so every tolerated step has already run and written whatever it was

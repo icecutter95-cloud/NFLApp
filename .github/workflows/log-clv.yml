@@ -5,6 +5,10 @@ name: Log CLV Predictions
 # UNIQUE(game_id) constraint, so each game is captured once — the first time it
 # enters the 10-day weekly window — and skipped thereafter. That is exactly the
 # "hold the opening number" behaviour CLV measurement requires.
+#
+# It also carries a second, unrelated tenant: fetch_td_props.py, which lives
+# here as well as in capture-td-props.yml so that it is served by both of this
+# repo's alternating scheduler waves. See the step's own comment.
 
 on:
   workflow_dispatch:
@@ -62,12 +66,49 @@ jobs:
           cache-dependency-path: requirements-ci.txt
 
       - name: Install dependencies
-        # requests is appended rather than added to requirements-ci.txt, whose
-        # hash is the pip cache key for every workflow here. score_week imports
-        # it transitively via fetch_historical_weather for stadium coordinates,
-        # and without it _stadium_coords swallowed the ImportError and served
-        # away_travel_miles = 0 on every CI-logged prediction.
-        run: pip install -r requirements-ci.txt requests
+        # requests and python-dotenv are appended rather than added to
+        # requirements-ci.txt, whose hash is the pip cache key for every
+        # workflow here. score_week imports requests transitively via
+        # fetch_historical_weather for stadium coordinates, and without it
+        # _stadium_coords swallowed the ImportError and served
+        # away_travel_miles = 0 on every CI-logged prediction. python-dotenv is
+        # for fetch_td_props below, which falls back to a .env file when
+        # ODDS_API_KEY is absent from the environment; without it the import
+        # fails outright.
+        run: pip install -r requirements-ci.txt requests python-dotenv
+
+      - name: Capture touchdown prices
+        id: tdprops
+        # SECOND HOME for this script -- the first is capture-td-props.yml.
+        # Not a leftover and not a mistake: duplication is the only lever that
+        # raises delivery in this repo. GitHub wakes it in waves and releases
+        # one of two fixed PAIRS each time. capture-td-props shares a pair with
+        # collect-splits; this workflow shares the other with log-cfb, and the
+        # pairs alternate. A script in both pairs is served at every wake
+        # instead of every other one: ~2.35 passes a day becomes ~4.7.
+        # Measured 2026-12-08, see README.md in this directory.
+        #
+        # Safe to run twice over because the writes are change-only. The script
+        # reads the latest price per (event_id, market, book, player) and
+        # inserts only where the price differs, tagging "open" on first sighting
+        # and "move" after, so a second path adds a row only when a price
+        # actually moved and can never overwrite an opener -- the same
+        # append-only property that makes the duplicated cfb_line_history pull
+        # safe. What the extra pass buys is therefore not more rows but a
+        # tighter timestamp on "open", which is the quantity CLV is measured
+        # against.
+        #
+        # Placed before the model download and the CLV log, and tolerating its
+        # own failure, so neither job can cost the other anything. It needs no
+        # model (capture-td-props.yml downloads none) and writes only
+        # nfl_td_props, which no part of the spread/total pipeline reads. Cost
+        # is 32 Odds API credits a pass, ~525/week. --days defaults to 8.
+        continue-on-error: true
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: python scripts/fetch_td_props.py
 
       - name: Download models from Supabase Storage
         env:
@@ -91,3 +132,28 @@ jobs:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           WEATHER_API_KEY: ${{ secrets.WEATHER_API_KEY }}
         run: python scripts/log_clv_predictions.py ${{ github.event.inputs.season }} ${{ github.event.inputs.week }}
+
+      - name: Report tolerated failures
+        # The TD props step is continue-on-error so a props outage cannot cost
+        # this workflow its CLV freeze. Untended, that tolerance is also
+        # silence: on 2026-11-28 a step crashing inside continue-on-error let
+        # Collect Betting Splits report SUCCESS through six hours of writing
+        # nothing, the fourth time this project has had a job report success
+        # and write nothing.
+        #
+        # This runs LAST, so the tolerated step has already had its chance to
+        # run and to write; it changes nothing about what executes, only what
+        # the run is called afterwards. always() so it still reports when a
+        # later non-tolerant step has failed, and only "failure" trips it, so a
+        # skipped step passes.
+        if: always()
+        run: |
+          failed=""
+          outcome="${{ steps.tdprops.outcome }}"
+          echo "  Capture touchdown prices: $outcome"
+          if [ "$outcome" = "failure" ]; then failed="$failed Capture touchdown prices;"; fi
+          if [ -n "$failed" ]; then
+            echo "::error::tolerated step(s) failed:$failed"
+            exit 1
+          fi
+          echo "no tolerated step failed"
