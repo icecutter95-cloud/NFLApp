@@ -89,17 +89,22 @@ def splits_joined(trk_table, splits_table):
     t = pd.DataFrame(fetch_all(trk_table))
     t = t[t.bet_type.isin(["spread", "total"])].copy()
     t["kick"] = ts(t.commence_time)
+    t["pred"] = ts(t.predicted_at)
 
     sp = pd.DataFrame(fetch_all(splits_table))
     sp["c"] = ts(sp.captured_at)
     m = sp.merge(t[["game_id", "bet_type", "kick"]],
                  on=["game_id", "bet_type"], how="inner")
     m = m[m.c < m.kick]
-    last = (m.sort_values("c").groupby(["game_id", "bet_type"]).tail(1)
-            [["game_id", "bet_type", "home_bets_pct", "away_bets_pct"]])
+    cols = ["game_id", "bet_type", "home_bets_pct", "away_bets_pct",
+            "home_money_pct", "away_money_pct"]
+    cols = [c for c in cols if c in m.columns]
+    last = m.sort_values("c").groupby(["game_id", "bet_type"]).tail(1)[cols]
     d = t.merge(last, on=["game_id", "bet_type"], how="left")
-    d["our_tix"] = np.where(d.predicted_side.isin(["home", "over"]),
-                            d.home_bets_pct, d.away_bets_pct)
+    ours = d.predicted_side.isin(["home", "over"])
+    d["our_tix"] = np.where(ours, d.home_bets_pct, d.away_bets_pct)
+    d["our_money"] = (np.where(ours, d.home_money_pct, d.away_money_pct)
+                      if "home_money_pct" in d.columns else np.nan)
     return d
 
 
@@ -133,13 +138,42 @@ def report(g, title, weeks=True):
 def nfl():
     d = splits_joined("clv_tracking", "nfl_public_splits")
     graded = d.result.isin(["win", "loss", "push"]) & d.predicted_side.notna()
-    q = d[graded & (d.qualifies == True)]           # noqa: E712
-    report(q, "NFL 2026 -- QUALIFYING PICKS (what the app presents)")
-    nq = d[graded & (d.qualifies != True)]          # noqa: E712
-    print("\n  for contrast, picks that did NOT qualify:")
-    line(nq, "non-qualifying", indent=4)
-    line(d[graded], "every pick regardless", indent=4)
 
+    # PRE-KICKOFF ONLY -- added 2026-12-08, and it moves every NFL number
+    # this file has ever printed.
+    #
+    # clv_tracking holds 128 graded rows (64 spread, 64 total, weeks 1-4,
+    # every one stamped predicted_at = 2026-10-08) whose prediction time is
+    # AFTER the game kicked off. They are a backfill, not predictions. They
+    # also win far more than the real ones -- 57.8% and 56.3% against 52.7%
+    # and 44.2% for picks actually made in advance -- which is the signature
+    # of the contamination, not of skill.
+    #
+    # The CFB half below has excluded its equivalent since this file was
+    # written, for the reason in the docstring: a record built over rows that
+    # cannot be shown to predate kickoff is the model grading its own
+    # homework. The NFL half never got the same guard. This is that guard.
+    live = d.pred <= d.kick
+    back = d[graded & ~live]
+
+    q = d[graded & live & (d.qualifies == True)]     # noqa: E712
+    report(q, "NFL 2026 -- QUALIFYING PICKS (what the app presents)")
+    nq = d[graded & live & (d.qualifies != True)]    # noqa: E712
+    print()
+    print("  for contrast, picks that did NOT qualify:")
+    line(nq, "non-qualifying", indent=4)
+    line(d[graded & live], "every pick regardless", indent=4)
+
+    # Shown, never added in. Suppressing them would hide the size of the
+    # correction, and the gap between these two blocks IS the finding.
+    if len(back):
+        print()
+        print(f"  EXCLUDED -- predicted AFTER kickoff, not a record "
+              f"({len(back)} rows, weeks "
+              f"{int(back.week.min())}-{int(back.week.max())}):")
+        line(back, "backfilled, all", indent=4)
+        for bt in ("spread", "total"):
+            line(back[back.bet_type == bt], f"backfilled, {bt}s", indent=6)
 
 def cfb():
     d = splits_joined("cfb_tracking", "cfb_public_splits")
