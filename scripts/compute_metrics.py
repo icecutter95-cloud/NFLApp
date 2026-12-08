@@ -12,7 +12,12 @@ Usage:
     python compute_metrics.py 2024 --force # recompute single season
 """
 
+import ast
+import datetime as dt
+import hashlib
+import json
 import os
+import pathlib
 import sys
 import warnings
 import numpy as np
@@ -47,6 +52,101 @@ class SeasonNotPlayedYet(RuntimeError):
     """
 
 from config import DATA_DIR, ALL_HISTORICAL_SEASONS, CURRENT_SEASON
+
+
+# ---------------------------------------------------------------------------
+# Cache versioning
+# ---------------------------------------------------------------------------
+# A finished season's DATA is immutable. The computation over it is not, and
+# the per-season caches recorded nothing about which version of this code
+# produced them, so a 2018 cache was served forever across every change to
+# the metric definitions.
+#
+# Measured 2026-12-08: every historical value in the local caches disagreed
+# with the same row in Supabase, which a CI run had rebuilt with current code.
+# KC 2018 week 5 epa_per_play_off_adj_L4 was 0.245813 on disk against
+# 0.203551 in the database; BUF 2021 week 10, DET 2024 week 18 and PHI 2025
+# week 22 all differed too. The files date from 2026-07-31. build_dataset.py
+# trains from them, so a local training run was using July's feature
+# definitions while the live board used December's.
+CACHE_MANIFEST = DATA_DIR / "team_metrics_cache.json"
+
+# Files whose code decides what a metric row contains. nfl_schedule is in
+# because build_team_metrics_for_season calls import_schedules for the
+# schedule-derived features. config.py is deliberately OUT: the only thing
+# taken from it here is DATA_DIR and the season lists, so including it would
+# invalidate all eight historical caches every time CURRENT_SEASON is bumped,
+# for a change that cannot alter a single historical value.
+_FINGERPRINT_FILES = ("compute_metrics.py", "nfl_schedule.py")
+
+
+def _strip_docstrings(tree: ast.AST) -> ast.AST:
+    """Drop every docstring so prose edits do not invalidate a cache."""
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.FunctionDef,
+                                 ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        body = getattr(node, "body", None)
+        if (body and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            node.body = body[1:] or [ast.Pass()]
+    return tree
+
+
+def _code_fingerprint() -> str:
+    """Hash of the CODE that computes a metric row, prose excluded.
+
+    Taken from the AST with docstrings stripped, and comments never reach the
+    AST at all, so rewording either costs nothing while any real change to the
+    computation invalidates every cache. Conservative in the safe direction:
+    a spurious recompute wastes minutes, a missed one silently trains and bets
+    on numbers that no longer match their own definitions.
+    """
+    h = hashlib.sha256()
+    here = pathlib.Path(__file__).resolve().parent
+    for name in _FINGERPRINT_FILES:
+        f = here / name
+        if not f.exists():
+            # Never hash a file that is not there into the same value as an
+            # empty one -- that would make a missing dependency look like a
+            # cache hit.
+            h.update(f"MISSING:{name}".encode())
+            continue
+        tree = _strip_docstrings(ast.parse(f.read_text(encoding="utf-8")))
+        h.update(f"{name}:".encode())
+        h.update(ast.dump(tree).encode())
+    return h.hexdigest()[:16]
+
+
+def _read_manifest() -> dict:
+    if not CACHE_MANIFEST.exists():
+        return {}
+    try:
+        m = json.loads(CACHE_MANIFEST.read_text(encoding="utf-8"))
+        return m if isinstance(m, dict) else {}
+    except (ValueError, OSError):
+        print(f"  {CACHE_MANIFEST.name} unreadable — every cache counts as "
+              f"unverified and will be recomputed")
+        return {}
+
+
+def _write_manifest(m: dict):
+    CACHE_MANIFEST.write_text(json.dumps(m, indent=2, sort_keys=True),
+                              encoding="utf-8")
+
+
+def _combined_seasons(path) -> list:
+    """Seasons present in an existing combined file, for the shrink check."""
+    if not path.exists():
+        return []
+    try:
+        s = pd.read_parquet(path, columns=["season"]).season.unique()
+        return sorted(int(x) for x in s)
+    except Exception:
+        # Best-effort diagnostic only. An unreadable old file must not stop
+        # a good one being written over it.
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -802,7 +902,10 @@ def main():
     # the workflow's dispatch box, which nobody had.
     seasons = [int(args[0])] if args else ALL_HISTORICAL_SEASONS + [CURRENT_SEASON]
     seasons = sorted(dict.fromkeys(seasons))
-    all_frames = []
+
+    fingerprint = _code_fingerprint()
+    manifest = _read_manifest()
+    print(f"metric code fingerprint {fingerprint}")
 
     for season in seasons:
         out_path = DATA_DIR / f"team_metrics_{season}.parquet"
@@ -811,12 +914,21 @@ def main():
         # it at whatever week it was first built -- the same bug one layer down,
         # and it would have bitten the moment the line above was fixed.
         stale_ok = season != CURRENT_SEASON and not force
+        # ...and immutable data is not enough. The cache must also have been
+        # built by the code now running. See CACHE_MANIFEST above for what
+        # this missed for four months.
+        cached_fp = manifest.get(str(season), {}).get("fingerprint")
+        if stale_ok and cached_fp != fingerprint:
+            stale_ok = False
+            print(f"{season}: cache built by metric code "
+                  f"{cached_fp or 'unrecorded'}, now {fingerprint}")
         if out_path.exists() and stale_ok:
             print(f"Skipping {season} — already cached (use --force to recompute)")
-            all_frames.append(pd.read_parquet(out_path))
             continue
         elif out_path.exists():
-            why = "--force" if force else f"{season} is in progress"
+            why = ("--force" if force
+                   else f"{season} is in progress" if season == CURRENT_SEASON
+                   else "metric code changed")
             print(f"{why}: recomputing {season} (deleting cached file)")
             out_path.unlink()
 
@@ -840,16 +952,55 @@ def main():
             continue
         df.to_parquet(out_path, index=False)
         print(f"  Saved -> {out_path}")
-        all_frames.append(df)
+        # Recorded per season, not once at the end, so a run that dies partway
+        # leaves every finished season verifiable. A file written without its
+        # manifest entry is recomputed next time, which is the safe direction.
+        manifest[str(season)] = {
+            "fingerprint": fingerprint,
+            "rows": int(len(df)),
+            "built_at": dt.datetime.now().isoformat(timespec="seconds"),
+        }
+        _write_manifest(manifest)
 
-    if not all_frames:
-        print("\nNo seasons had data. Nothing written.")
+    combined_path = DATA_DIR / "team_metrics_all.parquet"
+    before = _combined_seasons(combined_path)
+
+    # Assembled from EVERY per-season file on disk, never from the seasons this
+    # invocation happened to touch. The old pd.concat(all_frames) meant
+    # `compute_metrics.py 2026` REPLACED the nine-season training file with a
+    # one-season one, silently. Not hypothetical: on 2026-12-08
+    # team_metrics_all.parquet held 128 rows -- 2026 through week 5 -- written
+    # by a single-season run on 2026-10-08, and build_dataset.py,
+    # calibrate_metric_blend.py, calibrate_prior_trust.py and
+    # upload_metrics_to_supabase.py all read that file.
+    #
+    # CI behaviour is unchanged: a runner starts with an empty data/, so a
+    # single-season CI run still finds exactly that one file on disk and the
+    # upload step still uploads exactly that season.
+    frames, have = [], []
+    for s in sorted(dict.fromkeys(ALL_HISTORICAL_SEASONS + [CURRENT_SEASON])):
+        f = DATA_DIR / f"team_metrics_{s}.parquet"
+        if f.exists():
+            frames.append(pd.read_parquet(f))
+            have.append(s)
+
+    if not frames:
+        print("\nNo per-season files on disk. Nothing written.")
         return
 
-    combined = pd.concat(all_frames, ignore_index=True)
-    combined_path = DATA_DIR / "team_metrics_all.parquet"
+    combined = pd.concat(frames, ignore_index=True)
     combined.to_parquet(combined_path, index=False)
-    print(f"\nAll seasons combined: {len(combined):,} rows -> {combined_path}")
+    print(f"\nCombined {len(have)} season(s) "
+          f"{have[0]}-{have[-1]}: {len(combined):,} rows -> {combined_path.name}")
+
+    # Shrinking is the signature of the clobber above. It can be legitimate --
+    # a per-season file deleted on purpose -- so say so loudly rather than
+    # abort, but never let it pass unremarked.
+    lost = sorted(set(before) - set(have))
+    if lost:
+        print(f"  WARNING: {combined_path.name} covered "
+              f"{', '.join(str(s) for s in lost)} before this run and no "
+              f"longer does.")
 
     # Quick sanity check
     print("\nSample (KC, 2023, week 5):")
