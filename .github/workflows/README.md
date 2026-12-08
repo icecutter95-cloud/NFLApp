@@ -47,6 +47,59 @@ workflows: 3.8/day; Nov: 3.2/day), so merging might reach ~5/day -- a modest
 gain, not the 12/day a 2-hourly cron implies. Consolidation is worth doing for
 ordering and compute, not for cadence.
 
+## Remeasured 2026-12-08: confirmed, and a `cron:` line here is now fiction
+
+Over the 14 days to 2026-12-08 every workflow received the same number of runs,
+whatever it asked for:
+
+| workflow | cron | asked / 14d | delivered | rate |
+|---|---|---|---|---|
+| `collect-splits` | every 2h | 168 | 33 | 20% |
+| `capture-td-props` | every 2h | 168 | 35 | 21% |
+| `log-cfb` | every 3h | 112 | 33 | 29% |
+| `log-clv` | every 3h | 112 | 32 | 29% |
+
+33, 35, 33, 32. The two 2-hourly workflows ask for 50% more than the two
+3-hourly ones and receive the same ~2.35 runs a day. Three weeks earlier the
+same four gave 48/51/43/44. Frequency has now been measured twice, three weeks
+apart, and has never been a lever.
+
+The waves are tighter than the November reading showed. Releases come in
+**pairs -- always the same pairs -- and the pairs alternate.** In the four days
+to 2026-12-08 the two groups did not once fire in the same wave:
+
+```
+12-07T03:24 capture-td-props   12-07T08:45 log-clv
+12-07T03:48 collect-splits     12-07T08:55 log-cfb
+12-07T15:06 capture-td-props   12-07T23:06 log-clv
+12-07T16:23 collect-splits     12-07T23:15 log-cfb
+12-08T04:58 capture-td-props   12-08T11:04 log-clv
+12-08T05:27 collect-splits     12-08T11:15 log-cfb
+```
+
+So the repo is woken ~4.7 times a day, each wake releases one pair, giving ~9.4
+scheduled runs a day across four workflows -- 2.35 each. Within one pair's own
+cycle the gaps run 5.6-13.9h.
+
+Note what this rules out. `capture-td-props` asks every 2h and the wake-ups
+arrive every ~5h, so it is due at *every* wake-up and is still served at only
+half of them. A wave is therefore not "start everything that is due" -- the
+pairs alternate, and asking more often does not buy a turn. **Nor does asking
+less often lose one**, so long as the interval stays well under the ~5h wake
+gap: dropping `15 */2 * * *` to `*/4` would not change a single measured
+number. It would also not improve one. Tested as an idea on 2026-12-08 and not
+done, because there was nothing to gain on either side.
+
+What a `cron:` line in this directory actually means: `15 */2 * * *` is "about
+2.3 times a day, paired with collect-splits, 5-14h apart." Read it as an
+intention, not a cadence, and never compute an expected row count from it.
+
+The lever is the next section but one -- the same script in a second workflow,
+and specifically in the *other* pair, since the pairs alternate. A script in
+both pairs is served at every wake-up instead of every other one. That is what
+`fetch_cfb_splits.py` has and what `fetch_cfb_odds.py` lacked when it was
+landing 2.75 times a day beside splits' 8.5.
+
 ## pg_cron is the only scheduler here that keeps its promises
 
 `refresh-odds` (pg_cron, hourly, the only writer of `line_history`) delivered
