@@ -6,12 +6,26 @@ pricing, no execution, no shopping: every bet is graded at the OPENER, the
 number the model was frozen against, and the question is only "what is the
 record when the line moved N points toward the side we were on".
 
-MOVEMENT means open -> close, toward our side (clv_tracking.clv_points, which
-is already sign-adjusted: for a home or under pick it is open - close, and for
-away or over it is close - open). That is the FULL move, closing line
-included, so it is not a filter anyone could have bet on in advance. That is
-deliberate here -- see nfl_confirmation_backtest.py for the version that
-charges you a real price. This file answers the descriptive question.
+TWO MEASURES OF "THE LINE MOVED TOWARD US", REPORTED SIDE BY SIDE
+
+  ENDPOINT      clv_tracking.clv_points: close - open, sign-adjusted (for a
+                home or under pick it is open - close, for away or over it is
+                close - open). TWO ENDPOINTS ONLY -- the path is ignored, so a
+                line that ran 5 points our way and came all the way back
+                counts as zero. Not knowable until the game starts.
+  EVER TOUCHED  the PEAK of the same quantity over every pre-kickoff
+                line_history snapshot. Observable live, so a filter could
+                actually have fired on it.
+
+The two populations differ a lot, which is the reason both columns exist. At
++1.5: 148 picks ever touched it, 114 held it to the close, and the 34 that
+gave it back went 11-23 (32.4%) against 76-38 (66.7%) for the ones that held.
+Mean peak is +2.91 against mean closing CLV of +0.93, and the peak exceeds
+the close on 74% of picks. The gap between the two columns is the lookahead
+premium: roughly 8 points of win rate at +1.5 is knowing how it ended.
+
+Neither column is adjusted for the price you would have paid to act on it --
+see nfl_confirmation_backtest.py for that. This file is descriptive.
 
 OFFICIAL PICK means clv_tracking.qualifies -- the gate the app presents:
 |residual_pred| >= 1.5 for spreads, |predicted_movement| >= 1.25 for totals.
@@ -62,6 +76,42 @@ def rec(g):
     return f"{wl:>9} {rate:>5.1%} {roi:>+6.1%}"
 
 
+def cell(g):
+    """Compact W-L + rate, for the four-column dual table."""
+    w = int((g.result == "win").sum())
+    l = int((g.result == "loss").sum())
+    if w + l == 0:
+        return f"{'--':>14}"
+    return f"{(str(w) + '-' + str(l)):>8} {w / (w + l):>5.1%}"
+
+
+def attach_peak(d):
+    """Peak pre-kickoff movement toward us, from the opener.
+
+    Joined on the team pair with kickoff within a day, the way clv_tracking
+    joins it, because line_history.game_id and line_predictions.game_id do
+    not always agree.
+    """
+    lh = pd.DataFrame(fetch_all(
+        "line_history",
+        columns="home_team,away_team,commence_time,recorded_at,spread_home,"
+                "total"))
+    lh["rec"] = ts(lh.recorded_at)
+    lh["ck"] = ts(lh.commence_time)
+    lh = lh.dropna(subset=["rec", "ck"])
+
+    cols = ["game_id", "bet_type", "home_team", "away_team", "kick",
+            "open_line", "toward"]
+    m = d[cols].merge(lh, on=["home_team", "away_team"], suffixes=("", "_lh"))
+    m = m[(m.ck - m.kick).abs() <= pd.Timedelta(days=1)]
+    m = m[m.rec <= m.kick]
+    m["lvl"] = np.where(m.bet_type == "spread", m.spread_home, m.total)
+    m = m.dropna(subset=["lvl"])
+    m["mv"] = (m.lvl - m.open_line) * m.toward
+    peak = m.groupby(["game_id", "bet_type"]).mv.max().rename("peak")
+    return d.merge(peak, on=["game_id", "bet_type"], how="left")
+
+
 def load():
     d = pd.DataFrame(fetch_all("clv_tracking"))
     d = d[d.bet_type.isin(["spread", "total"])].copy()
@@ -71,7 +121,40 @@ def load():
     d = d[d.pred <= d.kick].copy()
     d["pick"] = d.qualifies == True          # noqa: E712
     d["move"] = d.clv_points
-    return d
+    d["toward"] = np.where(d.predicted_side.isin(["home", "under"]),
+                           -1.0, 1.0)
+    return attach_peak(d)
+
+
+def dual(sub, tag):
+    """Cumulative thresholds, endpoint and ever-touched side by side."""
+    print()
+    print(f"  CUMULATIVE, BOTH MEASURES{tag}")
+    print(f"  {'':<24} {'ENDPOINT (open->close)':^29} "
+          f"{'EVER TOUCHED (pre-kickoff)':^29}")
+    print(f"  {'threshold':<24} {'picks':^14} {'not picks':^14} "
+          f"{'picks':^14} {'not picks':^14}")
+    for t in (0.5, 1.5, 2.0, 3.0):
+        e = sub[sub.move >= t]
+        v = sub[sub.peak >= t]
+        lab = f">= {t:+.1f} toward us"
+        print(f"  {lab:<24} {cell(e[e.pick])} {cell(e[~e.pick])} "
+              f"{cell(v[v.pick])} {cell(v[~v.pick])}")
+    print(f"  {'':<24} {'-' * 29} {'-' * 29}")
+    # only meaningful on the touched side: reached it, then lost it by close
+    for t in (1.5, 3.0):
+        gb = sub[(sub.peak >= t) & (sub.move < t)]
+        lab = f"touched {t:+.1f}, gave back"
+        print(f"  {lab:<24} {'':^29} "
+              f"{cell(gb[gb.pick])} {cell(gb[~gb.pick])}")
+    # only meaningful on the endpoint side: closed against us
+    for t in (-0.5, -1.5):
+        a = sub[sub.move <= t]
+        lab = f"<= {t:+.1f} (against us)"
+        print(f"  {lab:<24} {cell(a[a.pick])} {cell(a[~a.pick])}")
+    never = sub[sub.peak <= 0]
+    print(f"  {'never moved our way':<24} {'':^29} "
+          f"{cell(never[never.pick])} {cell(never[~never.pick])}")
 
 
 def block(d, bt):
@@ -80,23 +163,14 @@ def block(d, bt):
     print(f"  {bt.upper()}S")
     print(f"  {'line moved toward us':<22} "
           f"{'OFFICIAL PICKS':^22} {'NOT PICKS':^22}")
-    print(f"  {'':<22} {'W-L':>9} {'rate':>5} {'ROI':>6} "
-          f"{'W-L':>9} {'rate':>5} {'ROI':>6}")
+    print(f"  {'(endpoint, open->close)':<22} {'W-L':>9} {'rate':>5} "
+          f"{'ROI':>6} {'W-L':>9} {'rate':>5} {'ROI':>6}")
     for lo, hi in EDGES:
         m = sub[(sub.move >= lo) & (sub.move < hi)]
         print(f"  {label(lo, hi):<22} {rec(m[m.pick])} {rec(m[~m.pick])}")
     print(f"  {'-' * 68}")
     print(f"  {'ALL':<22} {rec(sub[sub.pick])} {rec(sub[~sub.pick])}")
-    print()
-    print(f"  cumulative ({bt}s)")
-    for t in (0.5, 1.5, 2.0, 3.0):
-        m = sub[sub.move >= t]
-        print(f"  {'moved >= ' + format(t, '+.1f'):<22} "
-              f"{rec(m[m.pick])} {rec(m[~m.pick])}")
-    for t in (-0.5, -1.5):
-        m = sub[sub.move <= t]
-        print(f"  {'moved <= ' + format(t, '+.1f'):<22} "
-              f"{rec(m[m.pick])} {rec(m[~m.pick])}")
+    dual(sub, f" -- {bt.upper()}S")
 
 
 def main():
@@ -122,6 +196,13 @@ def main():
         print(f"  {label(lo, hi):<22} {rec(m[m.pick])} {rec(m[~m.pick])}")
     print(f"  {'-' * 68}")
     print(f"  {'ALL':<22} {rec(d[d.pick])} {rec(d[~d.pick])}")
+    dual(d, " -- BOTH MARKETS")
+    print()
+    print("  Columns differ because ENDPOINT needs the close and EVER TOUCHED")
+    print("  does not. The gap between them is the lookahead premium.")
+    print(f"  peak coverage: {d.peak.notna().mean():.0%} of picks have "
+          f"line history; mean peak {d.peak.mean():+.2f} vs mean "
+          f"endpoint {d.move.mean():+.2f}")
 
 
 if __name__ == "__main__":
