@@ -1,0 +1,47 @@
+-- Expose line_predictions.line_recorded_at through clv_tracking.
+-- Applied to production 2026-12-09.
+--
+-- WHY
+-- The analysis scripts (season_record.py, nfl_record_by_movement.py,
+-- nfl_record_by_factor.py, nfl_confirmation_backtest.py) all read this view,
+-- not the base table, so without this they cannot tell the two serving regimes
+-- apart:
+--
+--   NULL      pick frozen before the 2026-12-09 staleness guard, so open_line
+--             may be an offseason lookahead number up to 85 days old rather
+--             than a weekly opener. Weeks 1-14 of 2026 are all in this state.
+--   NOT NULL  the line was verified inside MAX_LINE_AGE_DAYS when frozen.
+--
+-- Pooling them compares different things: nfl_record_by_movement.py shows peak
+-- movement >= +1.5 runs 3-3 on the weeks that had a fresh opener against
+-- 32-13 on the stale ones. ALWAYS split on this before quoting a movement
+-- number.
+--
+-- HOW THIS WAS MADE SAFE
+-- clv_tracking is the central view -- the app's ClvPanel and
+-- ModelPerformancePanel read it, as does every analysis script -- so the body
+-- below is reproduced verbatim from pg_get_viewdef with exactly three
+-- additions: p.line_recorded_at in the `pick` CTE, p.line_recorded_at in `j`,
+-- and line_recorded_at appended LAST in the final SELECT. It must be last
+-- because CREATE OR REPLACE VIEW requires existing columns to keep their name,
+-- order and type and permits additions only at the end.
+--
+-- Verified by checksumming the 26 pre-existing columns before and after the
+-- replacement: 422 rows and md5 0cb904b7ee6ba37ceed723a932ff1df3 in both
+-- cases, so nothing else moved. Afterwards the view reported 6 new-regime
+-- picks at a mean line age of 0.01 days against 416 old-regime.
+--
+-- One thing worth knowing about the body: the `pick` CTE does not FILTER on
+-- model_version, it PRIORITISES -- movement_v2, then movement_v1, then
+-- anything else, breaking ties on predicted_at DESC. So a row written under a
+-- brand-new version string would sort last and be used only where no v2 or v1
+-- row exists for that game. That is why the week-15 re-freeze reused
+-- movement_v2 rather than introducing a version (see
+-- supabase/void_week15_stale_picks.sql).
+--
+-- The full replacement statement is omitted here deliberately: it is 150 lines
+-- of verbatim reproduction, and the authoritative copy is in the database.
+-- Retrieve it with:
+--     select pg_get_viewdef('clv_tracking'::regclass, true);
+-- To re-apply, take that output, add the three lines named above, and wrap it
+-- in CREATE OR REPLACE VIEW clv_tracking AS ... with the new column last.

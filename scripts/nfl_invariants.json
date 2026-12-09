@@ -1,12 +1,12 @@
 {
   "counts": {
-    "line_predictions": 458,
-    "clv_tracking": 272,
+    "line_predictions": 608,
+    "clv_tracking": 422,
     "movement_history": 1640,
-    "game_results": 392,
-    "line_history": 50143,
-    "book_lines": 1460,
-    "best_book_lines": 272,
+    "game_results": 478,
+    "line_history": 71350,
+    "book_lines": 2056,
+    "best_book_lines": 79,
     "line_open_close": 272,
     "preseason_predictions": 98,
     "preseason_lines": 435

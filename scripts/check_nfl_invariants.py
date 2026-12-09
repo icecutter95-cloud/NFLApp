@@ -24,6 +24,8 @@ import sys
 import warnings
 from pathlib import Path
 
+import pandas as pd
+
 warnings.filterwarnings("ignore")
 
 from score_week import supabase
@@ -43,6 +45,28 @@ TABLES = [
 # actually matters is that it only GROWS and never contains a non-NFL team --
 # a CFB key like ALABAMA appearing there is the contamination we care about.
 GROW_ONLY = {"line_history"}
+
+# Counts that legitimately move in BOTH directions, so an exact match is not a
+# meaningful invariant. best_book_lines became time-dependent on 2026-12-09
+# when it was fixed to show only games that have not kicked off (it was
+# serving in-play prices for finished games); it shrinks as a slate completes
+# and grows as the next one posts. The view is still checked for being
+# queryable -- a count of None or an ERROR string still fails below.
+VOLATILE = {"best_book_lines"}
+
+# --- provenance of the frozen line (added 2026-12-09) ------------------------
+# These are ABSOLUTE assertions, not snapshot values: the new-regime pick count
+# grows every week, so comparing it against a baseline would false-positive
+# constantly. They guard the three fixes in log_clv_predictions.py, which exist
+# because the logger spent weeks 7-15 freezing picks against offseason
+# lookahead lines 43-85 days old while nothing in the record could show it.
+GUARD_DATE = "2026-12-09"        # when the guards landed; earlier rows exempt
+MAX_LINE_AGE_DAYS = 7            # must match log_clv_predictions.py
+WEEKLY_WINDOW_DAYS = 10          # must match log_clv_predictions.py
+# Guard 1 filters on the DATE of kickoff, not the timestamp, so a game on the
+# tenth day can legitimately sit up to ~11 days out when measured in hours.
+# Allowing a day of slack keeps this from firing on that granularity.
+WINDOW_SLACK_DAYS = 1
 
 NFL_TEAMS = {
     "ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN", "DET",
@@ -82,6 +106,60 @@ def track_record() -> dict:
     return out
 
 
+def provenance_violations() -> list:
+    """Assert every pick frozen since GUARD_DATE has a verified fresh line.
+
+    A regression here means the logger has gone back to freezing picks against
+    whatever the newest row happened to be, however old -- the exact failure
+    that made weeks 7-15 of 2026 untestable.
+    """
+    bad = []
+    try:
+        r = (supabase.table("line_predictions")
+             .select("game_id, bet_type, week, commence_time, predicted_at, "
+                     "line_recorded_at")
+             .gte("predicted_at", GUARD_DATE)
+             .limit(2000).execute())
+        rows = r.data or []
+    except Exception as exc:
+        return [f"  provenance check failed: {str(exc)[:70]}"]
+
+    if not rows:
+        return []
+
+    missing = [x for x in rows if not x.get("line_recorded_at")]
+    if missing:
+        bad.append(f"  {len(missing)} pick(s) frozen since {GUARD_DATE} with "
+                   f"NO line_recorded_at -- guard 3 regressed "
+                   f"(e.g. wk{missing[0]['week']} {missing[0]['game_id']})")
+
+    stale, early = [], []
+    for x in rows:
+        if not x.get("line_recorded_at"):
+            continue
+        lr = pd.to_datetime(x["line_recorded_at"], utc=True, errors="coerce")
+        pa = pd.to_datetime(x["predicted_at"], utc=True, errors="coerce")
+        ck = pd.to_datetime(x["commence_time"], utc=True, errors="coerce")
+        if pd.isna(lr) or pd.isna(pa):
+            continue
+        if (pa - lr).total_seconds() / 86400 > MAX_LINE_AGE_DAYS:
+            stale.append(x)
+        if pd.notna(ck) and ((ck - pa).total_seconds() / 86400
+                             > WEEKLY_WINDOW_DAYS + WINDOW_SLACK_DAYS):
+            early.append(x)
+
+    if stale:
+        bad.append(f"  {len(stale)} pick(s) frozen against a line older than "
+                   f"{MAX_LINE_AGE_DAYS}d -- guard 2 regressed "
+                   f"(e.g. wk{stale[0]['week']} {stale[0]['game_id']})")
+    if early:
+        bad.append(f"  {len(early)} pick(s) frozen more than "
+                   f"{WEEKLY_WINDOW_DAYS + WINDOW_SLACK_DAYS}d before kickoff "
+                   f"-- guard 1 regressed "
+                   f"(e.g. wk{early[0]['week']} {early[0]['game_id']})")
+    return bad
+
+
 def main():
     state = {"counts": counts(), "track_record": track_record()}
 
@@ -105,6 +183,13 @@ def main():
             now = state[section].get(k)
             if now == v:
                 continue
+            if section == "counts" and k in VOLATILE:
+                if isinstance(now, int):
+                    print(f"  note: {k} {v} -> {now} (time-dependent, not "
+                          f"an invariant)")
+                    continue
+                drift.append(f"  {section}.{k}: {v} -> {now} (NOT QUERYABLE)")
+                continue
             if section == "counts" and k in GROW_ONLY:
                 if isinstance(now, int) and isinstance(v, int) and now >= v:
                     print(f"  note: {k} grew {v} -> {now} (append-only, expected)")
@@ -123,6 +208,9 @@ def main():
                 drift.append(f"  {t} contains non-NFL teams: {foreign[:10]}")
         except Exception as exc:
             drift.append(f"  {t} team check failed: {str(exc)[:60]}")
+
+    # Guards on the frozen line's provenance. Absolute, not snapshot-based.
+    drift += provenance_violations()
 
     # A new key is fine (a table added); a changed value is not.
     if drift:
