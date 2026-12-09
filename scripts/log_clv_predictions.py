@@ -84,6 +84,21 @@ from score_week import (supabase, fetch_all, fetch_current_schedule,
                         assert_feature_parity)
 
 WEEKLY_WINDOW_DAYS = 10
+# DO NOT CHANGE THIS ALONE. It must equal WEEKLY_OPEN_WINDOW_DAYS in
+# fetch_historical_lines.py (line 56), which is what BUILT the training
+# feature: week_open_spread_home is "the first snapshot inside
+# WEEKLY_OPEN_WINDOW_DAYS of kickoff" (line 255 there, and the comment above
+# it already names the lookahead-line trap this logger fell into). Serving a
+# price from outside that window is a train/serve mismatch whichever
+# direction you move it -- including moving it EARLIER to catch the weekly
+# line sooner, which was considered and rejected on 2026-12-09. The weekly
+# line appears 8.2-13.2 days out, so widening this to 12 would serve
+# movement_v2 openers it never saw in training. Note that training's opener
+# is not "the instant the line posted" either: for a game whose line appears
+# at 12.5 days it takes the first snapshot inside 10, i.e. 2.5 days later.
+# Locking at 10 reproduces that construction exactly.
+# log_cfb_predictions.py:553 has always done this correctly for CFB.
+#
 # Applied PER GAME since 2026-12-09. It used to be applied per WEEK --
 # weeks_in_window() returns week numbers with any game inside the window, and
 # run_week() then logged every game in those weeks. So week N+1's Sunday and
