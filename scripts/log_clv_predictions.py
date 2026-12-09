@@ -24,6 +24,33 @@ Only games kicking off within WEEKLY_WINDOW_DAYS are logged, matching the
 "weekly opener" definition the model was trained and validated against -- the
 lookahead lines posted months out are a different, much noisier animal.
 
+That paragraph was aspirational until 2026-12-09, and both halves of it were
+false in practice. THREE GUARDS now make it true; see the constants and the
+GUARD comments in run_week() for the measurements behind each.
+
+  1. The window is applied per GAME. It was applied per WEEK -- a week was
+     visited because one game in it was close, and then every game in that
+     week was frozen. Week N+1's Sunday and Monday games were therefore
+     frozen 13-16 days out, which is BEFORE their weekly line exists.
+  2. The line must be CURRENT, not merely non-null. fetch_latest_lines()
+     returns the newest row at any age, so the offseason lookahead number
+     sailed through the old has_line check.
+  3. line_recorded_at is written, so the age of the number behind open_line
+     is visible in the record. Nothing stored it before, which is why this
+     went unnoticed for nine weeks.
+
+CONSEQUENCE, STATED PLAINLY: weeks 7-13 of 2026 were frozen against lines 43
+to 85 days old, and that cannot be repaired. The input line determines the
+prediction, so re-running would produce different picks, and line_predictions
+is never overwritten by design. Those 200 rows stand as logged. They carry
+line_recorded_at IS NULL; anything written from here carries a value. Split on
+that before pooling the two, and read nfl_record_by_movement.py, which shows
+the movement result is 3-3 on the fresh weeks against 32-13 on the stale ones.
+
+It also fed the model an out-of-distribution input, not just a bad grading
+reference: run_week sets week_open_spread_home from the line on the board, and
+movement_v2 trains on the real weekly opener.
+
 Usage:
     python log_clv_predictions.py            # current season, auto week
     python log_clv_predictions.py 2026 1      # explicit
@@ -32,6 +59,7 @@ Usage:
 
 import sys
 import warnings
+from datetime import date, timedelta
 import joblib
 import numpy as np
 import pandas as pd
@@ -56,6 +84,26 @@ from score_week import (supabase, fetch_all, fetch_current_schedule,
                         assert_feature_parity)
 
 WEEKLY_WINDOW_DAYS = 10
+# Applied PER GAME since 2026-12-09. It used to be applied per WEEK --
+# weeks_in_window() returns week numbers with any game inside the window, and
+# run_week() then logged every game in those weeks. So week N+1's Sunday and
+# Monday games were frozen 13-16 days out because its Thursday game was 9 days
+# out. Measured across weeks 8-13 of 2026: picks froze a mean 13.4-13.7 days
+# before kickoff.
+
+# A line older than this is not a weekly opener and will not be frozen against.
+# The feed's coverage of a game has a HOLE from 14 to 30 days before kickoff
+# (measured 2026-12-09 over the 86 games kicking 10-20 to 12-01: 5,555
+# snapshots at >60d, 1,796 at 30-60d covering half the games, ZERO at 14-30d,
+# then 8,330 at 7-14d covering all of them). The weekly line first appears a
+# median 11.9 days out, range 8.2 to 13.2. Because a game can sit inside
+# WEEKLY_WINDOW_DAYS before its line posts, the per-game window alone is not
+# enough -- without this guard fetch_latest_lines() hands back the newest row
+# regardless of age, and the offseason lookahead passes as a valid line. That
+# is how weeks 7-13 of 2026 came to be priced against numbers 43-85 days old,
+# and it also fed the model an out-of-distribution week_open_spread_home:
+# movement_v2 trains on the real weekly opener.
+MAX_LINE_AGE_DAYS = 7
 # Totals need a much larger predicted move to qualify. They have only ONE
 # working signal (movement) where spreads have two independent ones, and the
 # next threshold up (1.5) inverted on the holdout -- 63.0% -> 47.4%.
@@ -119,6 +167,21 @@ def run_week(season: int, week: int, dry: bool) -> None:
     if games.empty:
         print("  no regular-season games this week")
         return
+
+    # GUARD 1: the window is per GAME, not per week. Same date arithmetic as
+    # weeks_in_window() so the two agree. A week is visited because one of its
+    # games is close; that is not a reason to freeze the rest of it.
+    today = date.today()
+    gd = pd.to_datetime(games["gameday"]).dt.date
+    in_window = (gd >= today) & (gd <= today + timedelta(days=WEEKLY_WINDOW_DAYS))
+    if not in_window.all():
+        far = games[~in_window]
+        print(f"  {len(far)} game(s) beyond {WEEKLY_WINDOW_DAYS}d, not yet "
+              f"frozen: {', '.join(f'{r.away_team} @ {r.home_team}' for r in far.itertuples())[:120]}")
+        games = games[in_window].reset_index(drop=True)
+        if games.empty:
+            print("  no games inside the window yet")
+            return
     pairs = list(zip(games["home_team"], games["away_team"]))
 
     metrics = fetch_team_metrics(season, week)
@@ -129,11 +192,37 @@ def run_week(season: int, week: int, dry: bool) -> None:
     # that would sit in line_predictions -- which is never overwritten -- as a
     # real opener. Now that more than one week is visited per run, a week whose
     # board is not fully posted yet is a normal state, not a rare one.
-    has_line = [(h, a) in lines and lines[(h, a)].get("spread_home") is not None
-                for h, a in pairs]
+    # GUARD 2: and the line must be CURRENT. A non-null line is not enough --
+    # see MAX_LINE_AGE_DAYS. A game rejected here is simply logged on a later
+    # run once its weekly line posts, which is a normal state, not an error.
+    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=MAX_LINE_AGE_DAYS)
+
+    def line_age_days(rec):
+        if not rec:
+            return None
+        t = pd.to_datetime(rec, utc=True, errors="coerce")
+        return None if pd.isna(t) else (pd.Timestamp.now(tz="UTC") - t).days
+
+    def usable(h, a):
+        row = lines.get((h, a))
+        if not row or row.get("spread_home") is None:
+            return False
+        t = pd.to_datetime(row.get("recorded_at"), utc=True, errors="coerce")
+        return bool(pd.notna(t) and t >= cutoff)
+
+    has_line = [usable(h, a) for h, a in pairs]
     if not all(has_line):
-        missing = [f"{a} @ {h}" for (h, a), ok in zip(pairs, has_line) if not ok]
-        print(f"  {len(missing)} game(s) with no line yet, skipped: {', '.join(missing[:4])}"
+        missing = []
+        for (h, a), ok in zip(pairs, has_line):
+            if ok:
+                continue
+            row = lines.get((h, a)) or {}
+            age = line_age_days(row.get("recorded_at"))
+            why = ("no line" if row.get("spread_home") is None
+                   else f"line {age}d old")
+            missing.append(f"{a} @ {h} ({why})")
+        print(f"  {len(missing)} game(s) without a current line, skipped: "
+              f"{', '.join(missing[:4])}"
               + (" ..." if len(missing) > 4 else ""))
         games = games[has_line].reset_index(drop=True)
         pairs = list(zip(games["home_team"], games["away_team"]))
@@ -182,7 +271,8 @@ def run_week(season: int, week: int, dry: bool) -> None:
                 .eq("model_version", MODEL_VERSION).execute())
     already = {(r["game_id"], r["bet_type"]) for r in (existing.data or [])}
 
-    def make_row(gid, g, bet_type, opener, movement, side, disagree, resid=None):
+    def make_row(gid, g, bet_type, opener, movement, side, disagree,
+                 resid=None, line_rec=None):
         return {
             "game_id": gid,
             "bet_type": bet_type,
@@ -202,6 +292,13 @@ def run_week(season: int, week: int, dry: bool) -> None:
             "taken_line": (-opener if (bet_type == "spread" and side == "away") else opener),
             "margin_disagreement": disagree,
             "residual_pred": resid,
+            # GUARD 3: which snapshot this was frozen against. NULL on every
+            # row written before 2026-12-09 and non-null after, so it doubles
+            # as the marker separating the two serving regimes. model_version
+            # is deliberately NOT bumped -- the model binary is unchanged, and
+            # conflating a serving change with a model change would break
+            # every by-version comparison.
+            "line_recorded_at": line_rec,
             "model_version": MODEL_VERSION,
         }
 
@@ -224,7 +321,8 @@ def run_week(season: int, week: int, dry: bool) -> None:
                    "home" if pred < 0 else "away")
             rows.append(make_row(gid, g, "spread", opener, float(pred), side,
                                  None if np.isnan(dis) else round(float(dis), 3),
-                                 None if np.isnan(rv) else round(float(rv), 3)))
+                                 None if np.isnan(rv) else round(float(rv), 3),
+                                 line_rec=line.get("recorded_at")))
 
         # Totals ride on movement alone -- the disagreement signal is worthless
         # there (49-51% at every threshold), so margin_disagreement stays null.
@@ -234,7 +332,8 @@ def run_week(season: int, week: int, dry: bool) -> None:
             else:
                 tp = float(tot_preds[i])
                 rows.append(make_row(gid, g, "total", float(g["dk_total"]), tp,
-                                     "over" if tp > 0 else "under", None))
+                                     "over" if tp > 0 else "under", None,
+                                     line_rec=line.get("recorded_at")))
 
     n_spread = sum(1 for r in rows if r["bet_type"] == "spread")
     n_total  = sum(1 for r in rows if r["bet_type"] == "total")
