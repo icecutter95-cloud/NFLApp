@@ -103,6 +103,39 @@ WEEKLY_WINDOW_DAYS = 10
 # is how weeks 7-13 of 2026 came to be priced against numbers 43-85 days old,
 # and it also fed the model an out-of-distribution week_open_spread_home:
 # movement_v2 trains on the real weekly opener.
+#
+# HOW BIG THE ERROR WAS, AND WHY IT POISONED THE GATE. Measured 2026-12-09
+# over the 320 movement_v2 pre-kickoff picks of weeks 5-15. 262 of them (82%)
+# used a line older than this constant -- EVERY pick from week 7 on, while
+# weeks 5-6 ran at a line age of 0.0 days. Comparing the lookahead number the
+# pick used against the first line inside 14 days of kickoff:
+#
+#                 n   mean |drift|  median   max   net toward the pick
+#     spreads   131       3.05       2.00    16.0        +0.31
+#     totals    131       2.09       2.00     9.0        +1.34
+#
+# AND THEY WERE NOT LIVE MARKETS. All 272 games of 2026 carried a lookahead
+# number, but taking every snapshot more than 30 days before kickoff, 244 of
+# the 272 (90%) show exactly ONE distinct spread across an average of 74
+# snapshots. Mean range 0.10 pts, and only 28 games moved at all. So this was
+# a full-season price sheet sitting untouched for months, not a market with
+# money in it -- which is precisely why it was off by a median 2 points once
+# the real one opened. A pick frozen against it was frozen against a
+# placeholder.
+#
+# THE MEDIAN LOOKAHEAD ERROR IS 2.00 POINTS AND MOVE_BAR IS 1.5. The typical
+# correction from lookahead to weekly opener was LARGER than the whole
+# threshold used to call a pick "confirmed by the market", and on 42% of those
+# picks >= 1.5 points of favourable movement had already happened before the
+# weekly market opened at all. So do not re-derive a movement gate from weeks
+# 7-15: the movement in them is mostly this correction. The lookahead was
+# already right only 10% of the time and off by 3+ points on 37%.
+#
+# The drift is near-unbiased on spreads (+0.31, noise both ways) but
+# systematically favourable on totals (+1.34), so totals' apparent edge is
+# partly the lookahead sitting soft in one direction rather than the model
+# reading the market. nfl_record_by_movement.py carries the win-rate side:
+# peak movement >= +1.5 goes 3-3 on the fresh weeks against 32-13 on stale.
 MAX_LINE_AGE_DAYS = 7
 # Totals need a much larger predicted move to qualify. They have only ONE
 # working signal (movement) where spreads have two independent ones, and the
