@@ -320,6 +320,13 @@ def confidence(d):
     print("  Many cells were examined to find these; strict Bonferroni over")
     print("  ~16 cumulative tests would want p<0.003. The plateau and the")
     print("  split-half agreement carry more weight than any single p-value.")
+    print()
+    print("  *** AND READ nfl_gate_from_weekly_open.py BEFORE TRUSTING ANY")
+    print("  *** OF THE ABOVE. Measured from the REAL weekly opener instead")
+    print("  *** of the lookahead placeholder, this cell falls from 73.7% to")
+    print("  *** 64.3% (18-10, p=0.142), the within-gated Fisher test from")
+    print("  *** p=0.002 to p=0.170, and the plateau disappears. The gate")
+    print("  *** survives in direction, not in significance.")
 
 
 def main():
