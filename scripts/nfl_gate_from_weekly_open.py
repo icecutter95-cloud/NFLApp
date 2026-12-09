@@ -201,7 +201,7 @@ def pooled(d):
             f"{bt}s, did NOT reach", indent=6)
 
 
-def splits(d):
+def splits(d, bar=1.5):
     """Movement crossed with public betting splits.
 
     The cell worth caring about is REVERSE LINE MOVEMENT: the line moved
@@ -211,7 +211,7 @@ def splits(d):
     """
     print()
     print("=" * 78)
-    print("MOVEMENT x BETTING SPLITS")
+    print(f"MOVEMENT x BETTING SPLITS   (movement bar = +{bar:.1f})")
     print("=" * 78)
     cov = d.our_tix.notna().mean()
     print(f"  ticket splits on {cov:.0%} of {len(d)} picks "
@@ -220,13 +220,13 @@ def splits(d):
     print("  cells with no reading are reported, never folded into a bucket")
 
     g = d[d.our_tix.notna()].copy()
-    moved = g.peak_wk >= 1.5
+    moved = g.peak_wk >= bar
     minority = g.our_tix < 50
 
     print()
     print("  THE 2x2 -- movement against public tickets (POOLED)")
-    row(g[moved & minority], "RLM: moved +1.5, tix < 50%")
-    row(g[moved & ~minority], "moved +1.5, tix >= 50%")
+    row(g[moved & minority], f"RLM: moved +{bar:.1f}, tix < 50%")
+    row(g[moved & ~minority], f"moved +{bar:.1f}, tix >= 50%")
     row(g[~moved & minority], "no move, tix < 50%")
     row(g[~moved & ~minority], "no move, tix >= 50%")
     row(d[d.our_tix.isna()], "(no split reading)")
@@ -246,7 +246,7 @@ def splits(d):
     print("  TICKETS ON OUR SIDE -- within the moved arm only")
     for lo, hi in [(0, 35), (35, 45), (45, 55), (55, 65), (65, 101)]:
         row(g[moved & (g.our_tix >= lo) & (g.our_tix < hi)],
-            f"moved +1.5, tix {lo}-{hi}%", indent=6)
+            f"moved +{bar:.1f}, tix {lo}-{hi}%", indent=6)
 
     mg = g[g.mt_gap.notna()]
     print()
@@ -261,10 +261,10 @@ def splits(d):
             f"{lab} ({lo:+d} to {hi:+d})", indent=6)
     print()
     print("    crossed with movement:")
-    row(mg[(mg.peak_wk >= 1.5) & (mg.mt_gap > 5)],
-        "moved +1.5 AND money > tix", indent=6)
-    row(mg[(mg.peak_wk >= 1.5) & (mg.mt_gap <= 5)],
-        "moved +1.5, money not > tix", indent=6)
+    row(mg[(mg.peak_wk >= bar) & (mg.mt_gap > 5)],
+        f"moved +{bar:.1f} AND money > tix", indent=6)
+    row(mg[(mg.peak_wk >= bar) & (mg.mt_gap <= 5)],
+        f"moved +{bar:.1f}, money not > tix", indent=6)
 
 
 def main():
@@ -320,7 +320,8 @@ def main():
           f"{d.peak_wk.mean():+.2f}")
 
     pooled(d)
-    splits(d)
+    for bar in (1.0, 1.5):
+        splits(d, bar)
 
 
 if __name__ == "__main__":
