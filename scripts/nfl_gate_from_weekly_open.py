@@ -61,7 +61,7 @@ from scipy.stats import binomtest, fisher_exact
 warnings.filterwarnings("ignore")
 
 from score_week import fetch_all, ts
-from season_record import BREAK_EVEN
+from season_record import BREAK_EVEN, VIG_RETURN
 from nfl_confirmation_backtest import grade
 
 WINDOW = 10        # must match WEEKLY_OPEN_WINDOW_DAYS in the training builder
@@ -111,6 +111,34 @@ def load():
                            d.wk_open.values.astype(float),
                            d.home_score.values, d.away_score.values,
                            d.predicted_side.values).values
+    return attach_splits(d)
+
+
+def attach_splits(d):
+    """Last PRE-kickoff ticket/money split per market, on our side.
+
+    Same convention as season_record.splits_joined: for totals the OVER sits
+    in the home_* columns. Coverage is partial and is printed rather than
+    assumed -- a split cell with no reading is reported as "(no split)", never
+    silently folded into a bucket.
+    """
+    sp = pd.DataFrame(fetch_all("nfl_public_splits"))
+    if sp.empty:
+        return d.assign(our_tix=np.nan, our_money=np.nan, mt_gap=np.nan)
+    sp["c"] = ts(sp.captured_at)
+    m = sp.merge(d[["game_id", "bet_type", "kick"]],
+                 on=["game_id", "bet_type"], how="inner")
+    m = m[m.c < m.kick]
+    cols = ["game_id", "bet_type", "home_bets_pct", "away_bets_pct",
+            "home_money_pct", "away_money_pct"]
+    cols = [c for c in cols if c in m.columns]
+    last = m.sort_values("c").groupby(["game_id", "bet_type"]).tail(1)[cols]
+    d = d.merge(last, on=["game_id", "bet_type"], how="left")
+    ours = d.predicted_side.isin(["home", "over"])
+    d["our_tix"] = np.where(ours, d.home_bets_pct, d.away_bets_pct)
+    d["our_money"] = (np.where(ours, d.home_money_pct, d.away_money_pct)
+                      if "home_money_pct" in d.columns else np.nan)
+    d["mt_gap"] = d.our_money - d.our_tix
     return d
 
 
@@ -126,8 +154,117 @@ def row(g, label, col="result_wk", indent=4):
     c = (r + z * z / (2 * n)) / den
     h = z * np.sqrt(r * (1 - r) / n + z * z / (4 * n * n)) / den
     p = binomtest(w, n, BREAK_EVEN, alternative="greater").pvalue
-    print(f"{pad}{label:<32} {(str(w)+'-'+str(l)):>8} {r:>6.1%}  "
-          f"95% CI [{c-h:>5.1%},{c+h:>5.1%}]  p(>{BREAK_EVEN:.1%})={p:.3f}")
+    pu = int((g[col] == "push").sum())
+    wl = f"{w}-{l}" + (f"-{pu}" if pu else "")
+    roi = (w * VIG_RETURN - l) / n
+    print(f"{pad}{label:<32} {wl:>10} {r:>6.1%} {roi:>+7.1%} "
+          f"{w * VIG_RETURN - l:>+6.1f}u  "
+          f"[{c-h:>5.1%},{c+h:>5.1%}] p={p:.3f}")
+
+
+def pooled(d):
+    """The gate ignoring the model's own filter."""
+    print()
+    print("=" * 78)
+    print("POOLED -- official picks and non-picks together")
+    print("=" * 78)
+    print("  The gate did not add discrimination inside the moved arm, it")
+    print("  mostly shrank the sample, so this is the better-powered view.")
+    row(d[d.peak_wk >= 1.5], "touched +1.5 (POOLED)")
+    row(d[d.peak_wk < 1.5], "did NOT reach +1.5 (POOLED)")
+    row(d, "everything (POOLED)")
+    print()
+    print("    the two halves of that moved arm:")
+    row(d[(d.peak_wk >= 1.5) & d.pick], "of which official picks", indent=6)
+    row(d[(d.peak_wk >= 1.5) & ~d.pick], "of which NON-picks", indent=6)
+
+    a = [int(((d.peak_wk >= 1.5) & (d.result_wk == "win")).sum()),
+         int(((d.peak_wk >= 1.5) & (d.result_wk == "loss")).sum())]
+    b = [int(((d.peak_wk < 1.5) & (d.result_wk == "win")).sum()),
+         int(((d.peak_wk < 1.5) & (d.result_wk == "loss")).sum())]
+    print()
+    print(f"    POOLED moved {a[0]}-{a[1]} vs did not {b[0]}-{b[1]}"
+          f"   Fisher p={fisher_exact([a, b])[1]:.4f}")
+    print("    (the official-picks-only version reads p=0.170 on n=28)")
+
+    print()
+    print("  POOLED LADDER -- monotone here, unlike the gated version")
+    for t in (0.5, 1.0, 1.5, 2.0, 2.5, 3.0):
+        row(d[d.peak_wk >= t], f"peak >= +{t:.1f}", indent=6)
+
+    print()
+    print("  POOLED BY MARKET")
+    for bt in ("spread", "total"):
+        row(d[(d.peak_wk >= 1.5) & (d.bet_type == bt)],
+            f"{bt}s, touched +1.5", indent=6)
+        row(d[(d.peak_wk < 1.5) & (d.bet_type == bt)],
+            f"{bt}s, did NOT reach", indent=6)
+
+
+def splits(d):
+    """Movement crossed with public betting splits.
+
+    The cell worth caring about is REVERSE LINE MOVEMENT: the line moved
+    toward our side while the MINORITY of tickets sat on it. That is the
+    classic sharp-money tell and the one combination where the market and
+    the public disagree.
+    """
+    print()
+    print("=" * 78)
+    print("MOVEMENT x BETTING SPLITS")
+    print("=" * 78)
+    cov = d.our_tix.notna().mean()
+    print(f"  ticket splits on {cov:.0%} of {len(d)} picks "
+          f"({int(d.our_tix.notna().sum())} rows); money% on "
+          f"{d.our_money.notna().mean():.0%}")
+    print("  cells with no reading are reported, never folded into a bucket")
+
+    g = d[d.our_tix.notna()].copy()
+    moved = g.peak_wk >= 1.5
+    minority = g.our_tix < 50
+
+    print()
+    print("  THE 2x2 -- movement against public tickets (POOLED)")
+    row(g[moved & minority], "RLM: moved +1.5, tix < 50%")
+    row(g[moved & ~minority], "moved +1.5, tix >= 50%")
+    row(g[~moved & minority], "no move, tix < 50%")
+    row(g[~moved & ~minority], "no move, tix >= 50%")
+    row(d[d.our_tix.isna()], "(no split reading)")
+
+    print()
+    print("  RLM SPLIT BY THE MODEL GATE")
+    row(g[moved & minority & g.pick], "RLM + official pick", indent=6)
+    row(g[moved & minority & ~g.pick], "RLM + non-pick", indent=6)
+
+    print()
+    print("  RLM BY MARKET")
+    for bt in ("spread", "total"):
+        row(g[moved & minority & (g.bet_type == bt)],
+            f"RLM, {bt}s", indent=6)
+
+    print()
+    print("  TICKETS ON OUR SIDE -- within the moved arm only")
+    for lo, hi in [(0, 35), (35, 45), (45, 55), (55, 65), (65, 101)]:
+        row(g[moved & (g.our_tix >= lo) & (g.our_tix < hi)],
+            f"moved +1.5, tix {lo}-{hi}%", indent=6)
+
+    mg = g[g.mt_gap.notna()]
+    print()
+    print("  MONEY% MINUS TICKET% on our side (sharp-money proxy)")
+    if not len(mg):
+        print("    no money% readings available")
+        return
+    for lo, hi, lab in [(-100, -5, "money < tickets"),
+                        (-5, 5, "money ~= tickets"),
+                        (5, 100, "money > tickets")]:
+        row(mg[(mg.mt_gap >= lo) & (mg.mt_gap < hi)],
+            f"{lab} ({lo:+d} to {hi:+d})", indent=6)
+    print()
+    print("    crossed with movement:")
+    row(mg[(mg.peak_wk >= 1.5) & (mg.mt_gap > 5)],
+        "moved +1.5 AND money > tix", indent=6)
+    row(mg[(mg.peak_wk >= 1.5) & (mg.mt_gap <= 5)],
+        "moved +1.5, money not > tix", indent=6)
 
 
 def main():
@@ -181,6 +318,9 @@ def main():
           f"{int((d.peak_wk >= 1.5).sum())}")
     print(f"    mean peak movement from the weekly opener:   "
           f"{d.peak_wk.mean():+.2f}")
+
+    pooled(d)
+    splits(d)
 
 
 if __name__ == "__main__":
