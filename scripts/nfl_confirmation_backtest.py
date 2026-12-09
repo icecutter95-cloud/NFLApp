@@ -68,6 +68,12 @@ kicked off and had >= 5 books quoting, the real dispersion is small:
     total over    +0.35    0.00      47%      21%
     total under   +0.26    0.00      44%       9%
 
+The dirt above is in the book_lines TABLE and is still there; the figures in
+this file read it directly and apply their own kickoff filter, so they stand.
+The best_book_lines VIEW over it was fixed on 2026-12-09 -- it had no kickoff
+filter at all and grouped by team pair rather than game_id -- see
+supabase/fix_best_book_lines.sql. Nothing in this analysis used that view.
+
 So best-of-9 buys about a quarter of a point, and a FULL point is available
 on 3-6% of spreads. The "+ best of 9 books" row below applies that edge and
 changes ZERO results out of 96 -- a quarter point almost never crosses the
