@@ -48,6 +48,41 @@ section is largely an artifact of the placeholder baseline. Nothing here says
 the signal is absent; it says this sample cannot distinguish it from chance
 once the contaminated baseline is removed.
 
+AND THE RATE IS ATTACHED TO THE OPENER, NOT THE MOVED NUMBER
+Every rate above grades at the weekly opener, which is the price BEFORE the
+move -- obtainable only by betting ahead of the very signal that selects the
+bet. splits() therefore prints both references. Graded at the TRIGGER, the
+first price where the move had actually completed:
+
+    bar +1.5   all moved   at opener 54-41 56.8%   at trigger 47-47-1 50.0%
+               RLM         at opener 34-23 59.6%   at trigger 28-28-1 50.0%
+               mean conceded 2.28 pts, trigger a mean 4.9d before kickoff
+    bar +1.0   all moved   at opener 80-73 52.3%   at trigger   73-80 47.7%
+               mean conceded 1.34 pts
+
+Break-even sits near 1.0 point conceded (nfl_confirmation_backtest.py), so a
+2.28-point concession is more than the edge is worth and RLM lands at exactly
+50.0%. The movement signal works THROUGH the opener; it is not a
+confirm-then-bet trigger. That is an execution problem, not a modelling one.
+
+TICKETS DO NOT ADD ANYTHING MEASURABLE
+Tested rather than eyeballed, at the 1.5 bar:
+
+    within the MOVED arm, tix<50 vs tix>=50   34-23 vs 20-18   p=0.532
+    within the NO-MOVE arm, same split        28-49 vs 33-37   p=0.241
+    MOVEMENT ALONE, ignoring tickets          54-41 vs 61-86   p=0.0249
+
+The 59.6%-vs-52.6% gap that makes RLM look real does not survive a Fisher
+test. Movement by itself is the only sub-0.05 result in this whole body of
+work, so RLM is not a refinement on this sample -- it just splits a working
+signal into two smaller pieces.
+
+MARKETS DIFFER, AND THAT PART IS WORTH KEEPING
+    spreads   moved +1.5  23-12  65.7% (p=0.078)   did not  38-40-3  48.7%
+    totals    moved +1.5  31-29  51.7%             did not    23-46  33.3%
+Spreads behave like a green light. Totals are a pure veto: a coin flip when
+the line moves and a catastrophe when it does not.
+
 Usage:
     python scripts/nfl_gate_from_weekly_open.py
 """
@@ -111,7 +146,8 @@ def load():
                            d.wk_open.values.astype(float),
                            d.home_score.values, d.away_score.values,
                            d.predicted_side.values).values
-    return attach_splits(d)
+    path = mv[["game_id", "bet_type", "lvl", "rel", "db"]].copy()
+    return attach_splits(d), path
 
 
 def attach_splits(d):
@@ -162,6 +198,31 @@ def row(g, label, col="result_wk", indent=4):
           f"[{c-h:>5.1%},{c+h:>5.1%}] p={p:.3f}")
 
 
+def with_trigger(d, path, bar):
+    """Add the price at which the move had ACTUALLY completed.
+
+    result_wk grades at the weekly opener -- the number BEFORE the move, so
+    it is only obtainable by betting ahead of the signal that selects the
+    bet. result_trig grades at the first price where the move had already
+    reached `bar`, which is what a confirm-then-bet rule actually gets.
+    The gap between the two columns is the cost of waiting, and on this
+    sample it is the whole edge.
+    """
+    t = (path[path.rel >= bar].sort_values("db", ascending=False)
+         .groupby(["game_id", "bet_type"]).head(1)
+         [["game_id", "bet_type", "lvl", "rel", "db"]]
+         .rename(columns={"lvl": "trig_line", "rel": "trig_rel",
+                          "db": "trig_db"}))
+    o = d.drop(columns=[c for c in ("trig_line", "trig_rel", "trig_db",
+                                    "result_trig") if c in d.columns])
+    o = o.merge(t, on=["game_id", "bet_type"], how="left")
+    o["result_trig"] = grade(o.bet_type.values,
+                             o.trig_line.values.astype(float),
+                             o.home_score.values, o.away_score.values,
+                             o.predicted_side.values).values
+    return o
+
+
 def pooled(d):
     """The gate ignoring the model's own filter."""
     print()
@@ -201,7 +262,7 @@ def pooled(d):
             f"{bt}s, did NOT reach", indent=6)
 
 
-def splits(d, bar=1.5):
+def splits(d, path, bar=1.5):
     """Movement crossed with public betting splits.
 
     The cell worth caring about is REVERSE LINE MOVEMENT: the line moved
@@ -219,9 +280,27 @@ def splits(d, bar=1.5):
           f"{d.our_money.notna().mean():.0%}")
     print("  cells with no reading are reported, never folded into a bucket")
 
+    d = with_trigger(d, path, bar)
     g = d[d.our_tix.notna()].copy()
     moved = g.peak_wk >= bar
     minority = g.our_tix < 50
+
+    tr = d[d.trig_rel.notna()]
+    print()
+    print("  WHICH NUMBER IS THE RATE ATTACHED TO? (same bets, two prices)")
+    print("    the opener is the number BEFORE the move, so it is only")
+    print("    obtainable by betting ahead of the signal that selects the bet")
+    row(g[moved], "at the OPENER (pre-move)", indent=6)
+    row(g[moved & minority], "  RLM, at the OPENER", indent=6)
+    row(g[moved], "at the TRIGGER (post-move)", "result_trig", indent=6)
+    row(g[moved & minority], "  RLM, at the TRIGGER", "result_trig", indent=6)
+    if len(tr):
+        print(f"      mean conceded between the two: "
+              f"{tr.trig_rel.mean():.2f} pts;  trigger lands a mean "
+              f"{tr.trig_db.mean():.1f}d before kickoff")
+    print("    Break-even sits near 1.0 pt conceded "
+          "(nfl_confirmation_backtest.py),")
+    print("    so a 2+ pt concession is more than the edge is worth.")
 
     print()
     print("  THE 2x2 -- movement against public tickets (POOLED)")
@@ -248,6 +327,29 @@ def splits(d, bar=1.5):
         row(g[moved & (g.our_tix >= lo) & (g.our_tix < hi)],
             f"moved +{bar:.1f}, tix {lo}-{hi}%", indent=6)
 
+    print()
+    print("  DO TICKETS ADD ANYTHING ON TOP OF MOVEMENT? (tested, not eyed)")
+    def wl(x):
+        return [int((x.result_wk == "win").sum()),
+                int((x.result_wk == "loss").sum())]
+    a, b = wl(g[moved & minority]), wl(g[moved & ~minority])
+    c, e = wl(g[~moved & minority]), wl(g[~moved & ~minority])
+    f1, f2 = wl(g[moved]), wl(g[~moved])
+    if min(sum(a), sum(b)) > 0:
+        print(f"      within the MOVED arm, tix<50 vs tix>=50: "
+              f"{a[0]}-{a[1]} vs {b[0]}-{b[1]}  "
+              f"Fisher p={fisher_exact([a, b])[1]:.3f}")
+    if min(sum(c), sum(e)) > 0:
+        print(f"      within the NO-MOVE arm, same split:      "
+              f"{c[0]}-{c[1]} vs {e[0]}-{e[1]}  "
+              f"Fisher p={fisher_exact([c, e])[1]:.3f}")
+    if min(sum(f1), sum(f2)) > 0:
+        print(f"      MOVEMENT ALONE, ignoring tickets:        "
+              f"{f1[0]}-{f1[1]} vs {f2[0]}-{f2[1]}  "
+              f"Fisher p={fisher_exact([f1, f2])[1]:.4f}")
+    print("      Movement is the signal. The ticket split does not survive a")
+    print("      test at this sample size, so RLM is not a real refinement.")
+
     mg = g[g.mt_gap.notna()]
     print()
     print("  MONEY% MINUS TICKET% on our side (sharp-money proxy)")
@@ -268,7 +370,7 @@ def splits(d, bar=1.5):
 
 
 def main():
-    d = load()
+    d, path = load()
     pk, nq = d[d.pick], d[~d.pick]
     print("=" * 78)
     print("NFL 2026 -- THE >=1.5 GATE, MEASURED FROM THE REAL WEEKLY OPENER")
@@ -321,7 +423,7 @@ def main():
 
     pooled(d)
     for bar in (1.0, 1.5):
-        splits(d, bar)
+        splits(d, path, bar)
 
 
 if __name__ == "__main__":
