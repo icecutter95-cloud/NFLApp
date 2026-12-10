@@ -219,6 +219,71 @@ def cfb_postseason_rows():
     ]
 
 
+def td_rows():
+    """Touchdown-prop claims. These are actual/expected RATIOS, not records.
+
+    The null is "the de-vigged closing price is already right", so 1.00 is the
+    neutral value here, not a win rate, and break-even does not apply. Tracked
+    because the flat-player result is the one live TD-props finding and its
+    sample grows every week.
+    """
+    from td_props_analysis import (board_with_devigs, attach_results,
+                                   consensus_drift, poisson_binomial_z)
+    from score_week import fetch_all
+    props = pd.DataFrame(fetch_all("nfl_td_props"))
+    if props.empty:
+        return []
+    props = props[props.book != "circasports"]
+    results = pd.DataFrame(fetch_all("nfl_td_results"))
+    lh = pd.DataFrame(fetch_all("line_history",
+                                columns="game_id,total,recorded_at"))
+    lh = lh.dropna(subset=["total"]).sort_values("recorded_at")
+    board = attach_results(board_with_devigs(props, dict(zip(lh.game_id,
+                                                             lh.total))),
+                           results)
+    dr = consensus_drift(props)
+    if board.empty or dr.empty or "hit" not in board:
+        return []
+    d = board[board.hit.notna()].merge(dr, on=["event_id", "market", "player"],
+                                       how="inner")
+    d = d[d.p_power.notna()]
+    if d.empty:
+        return []
+
+    def ratio(g):
+        if len(g) < 25:
+            return None
+        act, exp, z, pv = poisson_binomial_z(g.hit.to_numpy(),
+                                             g.p_power.to_numpy())
+        return (act / exp, z, pv, len(g))
+
+    return [r for r in [
+        ("TD props: flat players vs their closing price", "td_props_analysis",
+         0.81, "2026-12-10", ratio(d[d.drift.abs() < 0.01])),
+        ("TD props: price shortened >=1pt", "td_props_analysis",
+         1.02, "2026-12-10", ratio(d[d.drift >= 0.01])),
+        ("TD props: price drifted out >=1pt", "td_props_analysis",
+         1.11, "2026-12-10", ratio(d[d.drift <= -0.01])),
+    ] if r[4] is not None]
+
+
+def report_ratio(rows):
+    """Actual/expected rows. 1.00 is neutral; there is no break-even."""
+    print(f"\n  {'claim':<48} {'recorded':>9} {'now':>9} {'z':>7} "
+          f"{'p':>7} {'n':>6}  flags")
+    print(f"  {'-'*48} {'-'*9} {'-'*9} {'-'*7} {'-'*7} {'-'*6}  {'-'*12}")
+    for label, owner, rec, when, now in rows:
+        r, z, pv, n = now
+        flags = []
+        if abs(r - rec) >= 0.05:
+            flags.append("DRIFT")
+        if (rec < 1.0) != (r < 1.0):
+            flags.append("<-- CROSSED 1.00")
+        print(f"  {label:<48} {rec:9.2f} {r:9.2f} {z:+7.2f} {pv:7.3f} "
+              f"{n:6d}  {' '.join(flags)}")
+        print(f"      ({owner}, {when})")
+
+
 def report(rows):
     print(f"\n  {'claim':<52} {'recorded':>14} {'now':>14}  flags")
     print(f"  {'-'*52} {'-'*14} {'-'*14}  {'-'*20}")
@@ -296,6 +361,20 @@ def main():
               "regular-season\n  games only, so these test a population they "
               "have never seen. A record here\n  is its own question, not a "
               "verdict on the regular-season cells.")
+
+    if both:
+        print("\n" + "=" * 94 +
+              "\nTOUCHDOWN PROPS -- actual/expected, where 1.00 is neutral"
+              "\n" + "=" * 94)
+        tr = td_rows()
+        if not tr:
+            print("  nothing gradeable yet.")
+        else:
+            report_ratio(tr)
+            print("  Still phase 0: captured and graded, never modelled or "
+                  "bet. The flat row\n  has an unresolved confound -- a player "
+                  "ruled OUT after posting and never\n  repriced is flat by "
+                  "construction. See td_props_analysis.py.")
 
     print("\n" + "=" * 94)
     print("A flagged row is a prompt to re-read the file that owns the claim.")

@@ -20,6 +20,67 @@ thinks of it.
                      book moves his team-mates' prices? The one plausible edge
                      here that rests on speed rather than forecasting.
 
+ANSWERED 2026-12-10 (9,172 graded player-markets, 130 games)
+
+Section 3 was a STUB until today. It printed "rerun once games that were
+captured have been played", which read like a data gate but was not one --
+section_movement() was only ever passed the price rows, never the graded
+board, so the outcome test had simply never been written. It had been
+answerable for weeks.
+
+  1  DE-VIG     power wins. Like-for-like on the 4,642 markets where all three
+                are defined: power 0.549% weighted absolute error, Shin
+                0.616%, multiplicative 0.817%.
+  2  CALIBRATION p_power holds up. Worst band is 0.10-0.15 (predicted 12.3%,
+                actual 10.2%). Multiplicative understates heavy favourites by
+                8 points in the top band, which is the favourite-longshot bias
+                appearing exactly where theory puts it.
+
+  3  MOVEMENT   NO. A shortening price does not beat its own closing price:
+                                     n      actual/expected    z        p
+                 shortened >=1pt     789        1.02         +0.29    0.773
+                 drifted out >=1pt  1637        1.11         +1.91    0.056
+                 flat within 1pt    6746        0.81         -3.90    0.000
+                If movement carried information the first row would sit above
+                1.00 and the third below it. Instead the drifted-OUT row is
+                the mildly positive one -- the wrong direction for the
+                hypothesis -- and nothing on the shortened side is
+                distinguishable from the close.
+
+                THE REAL FINDING IS THE FLAT ROW. A player no book repriced
+                hits 19% less often than his own de-vigged closing price says,
+                z=-3.90, and it is monotone across closing-probability bands
+                (x0.69, 0.81, 0.80, 0.93). Within a band all three groups
+                share the same de-vig target, so this is not a target
+                artefact: at the same quoted probability, the unrepriced
+                player is materially worse than the repriced one. A quoted 3%
+                on a player with no market is closer to fiction than to a
+                price.
+
+                NOT YET RULED OUT, and it is the obvious mechanical
+                explanation: a player ruled OUT after his price was posted and
+                never repriced is flat by construction and cannot score. That
+                would make the flat row a measure of dead prices rather than
+                of market attention. It is testable against nfl_injury_log --
+                exclude players whose status went out/doubtful before kickoff
+                and re-run -- and nobody has done it. Until that is run, read
+                the flat row as "no-movement flags a price nobody is
+                standing behind", not as a bettable signal.
+
+  4  REPRICING  A RANKING ONLY, and a coarse one. Capture passes arrive 3.4 a
+                day, median 6.5h apart, against the 12 the cron asks for. A
+                change is first SEEN at the next pass, so a book repricing in
+                ten minutes is recorded ~3.2h late and no median can fall
+                below that. The printed medians (fanatics 5.9h to betmgm
+                18.2h) are NOT reaction times. Only the fanatics-vs-betmgm
+                contrast clears one full pass; every adjacent pair is within
+                sampling noise. Measuring real speed needs a second workflow
+                in the other wave-pair, not a tighter cron.
+
+STILL PHASE 0 -- nothing here has been modelled or bet. Section 3 closing
+negative is the useful outcome: it removes the prop-movement idea from the
+board rather than leaving it as a maybe.
+
 Needs nfl_td_props (append-only prices), nfl_td_results (play-by-play truth)
 and nfl_injury_log (append-only status changes, which only began on
 2026-10-08 -- section 4 cannot see further back than that).
@@ -43,8 +104,10 @@ from score_week import fetch_all, ts
 
 # Below these, a section reports its sample and stops.
 MIN_GRADED = 200          # calibration
-MIN_MOVES = 150           # movement
+MIN_MOVES = 150           # movement, descriptive
+MIN_MOVE_GRADED = 200     # movement, the outcome test
 MIN_EVENTS = 15           # repricing
+PASS_GAP_H = 0.33         # a new capture pass if >20 min since the last row
 
 # Measured on 2,214 games: scorers = -0.101 + 0.0998 x total.
 SCORERS_A, SCORERS_B, SCORERS_MEAN = -0.101, 0.0998, 4.43
@@ -271,9 +334,83 @@ def section_calibration(board):
         print(f"    -> {best} calibrates best on equal footing")
 
 
-def section_movement(props):
+def capture_cadence(props):
+    """Median hours between capture passes, and the floor it puts on any
+    measured reaction time.
+
+    A price change is first SEEN at the next pass, so a book that repriced
+    instantly is recorded a mean half-gap late. Any "hours to react" number
+    this file prints is therefore bounded below by roughly half the median
+    gap, and two books whose medians differ by less than one full gap are
+    not distinguishable at all.
+    """
+    t = ts(props.captured_at).sort_values().drop_duplicates()
+    if len(t) < 3:
+        return None
+    starts = t.groupby((t.diff().dt.total_seconds() / 3600 > PASS_GAP_H)
+                       .cumsum()).min()
+    gaps = starts.diff().dt.total_seconds().div(3600).dropna()
+    if gaps.empty:
+        return None
+    days = (t.max() - t.min()).total_seconds() / 86400
+    return {"passes": len(starts), "per_day": len(starts) / days if days else
+            float("nan"), "median_gap": gaps.median(),
+            "p75_gap": gaps.quantile(0.75)}
+
+
+def consensus_drift(props):
+    """Per PLAYER-MARKET: median open->close drift in implied probability.
+
+    Collapsed across books on purpose. The same player at 8 books is 8 rows
+    sharing ONE outcome, so testing at player-book level inflates n roughly
+    eightfold and every p-value with it. 56,386 player-books is 9,172
+    independent player-markets.
+
+    Restricted to pre-kickoff captures, matching board_with_devigs, so a
+    post-kickoff row can never become somebody's "closing" price.
+    """
+    p = props.copy()
+    p["captured_at"] = ts(p.captured_at)
+    p["kick"] = ts(p.commence_time)
+    p = p[p.captured_at < p.kick]
+    if p.empty:
+        return pd.DataFrame()
+    key = ["event_id", "market", "book", "player"]
+    srt = p.sort_values("captured_at")
+    first = srt.groupby(key).head(1)[key + ["price"]].rename(
+        columns={"price": "open_price"})
+    last = srt.groupby(key).tail(1)[key + ["price"]].rename(
+        columns={"price": "last_price"})
+    bb = first.merge(last, on=key)
+    # + = probability rose = the price SHORTENED
+    bb["drift"] = implied(bb.last_price) - implied(bb.open_price)
+    return (bb.groupby(["event_id", "market", "player"], as_index=False)
+            .agg(drift=("drift", "median"), n_books_path=("book", "size")))
+
+
+def poisson_binomial_z(hit, p):
+    """Actual hits against the sum of per-player probabilities.
+
+    The null is "the closing price is already right": each player scores with
+    his own p, independently. Mean and variance of that sum are exact for a
+    Poisson-binomial, so a normal z on it is the right test -- NOT a binomtest
+    against a pooled average, which would assume every player in the bucket
+    shared one probability and understate the variance.
+    """
+    exp = float(np.sum(p))
+    var = float(np.sum(p * (1 - p)))
+    act = float(np.sum(hit))
+    if var <= 0:
+        return act, exp, float("nan"), float("nan")
+    z = (act - exp) / np.sqrt(var)
+    from scipy.stats import norm
+    return act, exp, z, 2 * norm.sf(abs(z))
+
+
+def section_movement(board, props):
     print("\n" + "=" * 70)
-    print("3. MOVEMENT — does a shortening price predict scoring?")
+    print("3. MOVEMENT \u2014 does a shortening price predict scoring,")
+    print("   BEYOND what its own closing price already says?")
     print("=" * 70)
     p = props.copy()
     p["captured_at"] = ts(p.captured_at)
@@ -284,26 +421,78 @@ def section_movement(props):
         print(f"  Need {MIN_MOVES} before asking anything of them. The capture")
         print("  writes one row per CHANGE, so this grows every few hours.")
         return
-    first = (p.sort_values("captured_at")
-             .groupby(["event_id", "market", "book", "player"]).head(1)
-             [["event_id", "market", "book", "player", "price"]]
-             .rename(columns={"price": "open_price"}))
-    last = (p.sort_values("captured_at")
-            .groupby(["event_id", "market", "book", "player"]).tail(1)
-            [["event_id", "market", "book", "player", "price"]]
-            .rename(columns={"price": "last_price"}))
-    m = first.merge(last, on=["event_id", "market", "book", "player"])
-    m["drift"] = implied(m.last_price) - implied(m.open_price)
-    movers = m[m.drift.abs() > 1e-9]
-    big = m[m.drift.abs() > 0.01]
-    print(f"  {len(movers)} of {len(m)} player-books moved at all; "
-          f"{len(big)} by more than 1 point of implied probability")
-    if len(movers):
-        print(f"  among movers: median absolute drift "
-              f"{movers.drift.abs().median():.2%}, largest "
-              f"{movers.drift.abs().max():.2%}")
-    print("  Outcome test needs section 2's graded sample — rerun once games")
-    print("  that were captured have been played.")
+
+    dr = consensus_drift(props)
+    if dr.empty or board.empty or "hit" not in board:
+        print("  no pre-kickoff price path to measure.")
+        return
+    d = board[board.hit.notna()].merge(
+        dr, on=["event_id", "market", "player"], how="inner")
+    d = d[d.p_power.notna()]
+    print(f"  graded player-markets with a price path: {len(d)} "
+          f"(need {MIN_MOVE_GRADED})")
+    print(f"  that is {int(d.n_books_path.sum())} player-books collapsed to "
+          f"{len(d)} independent observations")
+    if len(d) < MIN_MOVE_GRADED:
+        print("  Not enough yet.")
+        return
+
+    BAR = 0.01          # 1 point of implied probability
+    groups = [("price SHORTENED >=1pt", d[d.drift >= BAR]),
+              ("flat within 1pt", d[d.drift.abs() < BAR]),
+              ("price DRIFTED OUT >=1pt", d[d.drift <= -BAR])]
+
+    print("\n  Raw hit rates are NOT the answer -- they are confounded. A flat")
+    print("  player is usually a longshot nobody repriced, so his low hit rate")
+    print("  is his low baseline, not evidence that movement works. Shown only")
+    print("  to make the confound visible:")
+    for name, g in groups:
+        if len(g):
+            print(f"    {name:26s} n={len(g):5d}  raw hit {g.hit.mean():6.2%}"
+                  f"   mean closing p {g.p_power.mean():6.2%}")
+
+    print("\n  THE ACTUAL TEST -- actual hits vs what the closing price")
+    print("  predicted for those same players:")
+    for name, g in groups:
+        if not len(g):
+            continue
+        act, exp, z, pv = poisson_binomial_z(g.hit.to_numpy(),
+                                             g.p_power.to_numpy())
+        lift = act / exp if exp > 0 else float("nan")
+        print(f"    {name:26s} n={len(g):5d}  actual {act:6.0f}  "
+              f"expected {exp:7.1f}  ratio {lift:5.2f}  z={z:+5.2f}  p={pv:.3f}")
+
+    print("\n  Same test inside closing-probability bands, so a band cannot")
+    print("  carry the result on its baseline alone:")
+    bands = [(0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 1.01)]
+    print(f"    {'closing p':<14}{'shortened':>22}{'flat':>22}"
+          f"{'drifted out':>22}")
+    for lo, hi in bands:
+        b = d[(d.p_power >= lo) & (d.p_power < hi)]
+        cells = []
+        for _, g in groups:
+            gg = g[(g.p_power >= lo) & (g.p_power < hi)]
+            if len(gg) < 25:
+                cells.append(f"n={len(gg)} --".rjust(22))
+                continue
+            act, exp, z, pv = poisson_binomial_z(gg.hit.to_numpy(),
+                                                 gg.p_power.to_numpy())
+            cells.append(f"n={len(gg):4d} x{act/exp:4.2f} z{z:+4.1f}".rjust(22))
+        print(f"    {f'{lo:.2f}-{hi:.2f}':<14}" + "".join(cells))
+    print("    cells under n=25 print as -- ; x = actual/expected, so x>1.00")
+    print("    means the group beat its own closing price")
+
+    sh, out = groups[0][1], groups[2][1]
+    if len(sh) >= 25 and len(out) >= 25:
+        a1, e1, _, _ = poisson_binomial_z(sh.hit.to_numpy(),
+                                          sh.p_power.to_numpy())
+        a2, e2, _, _ = poisson_binomial_z(out.hit.to_numpy(),
+                                          out.p_power.to_numpy())
+        print(f"\n  shortened ratio {a1/e1:.3f} vs drifted-out ratio "
+              f"{a2/e2:.3f}")
+        print("  If movement carried information beyond the close, the first")
+        print("  would sit above 1.00 and the second below it. Read the z")
+        print("  columns, not the gap: both are ratios of small counts.")
 
 
 def section_repricing(props, injuries):
@@ -345,8 +534,55 @@ def section_repricing(props, injuries):
         return
     r = pd.DataFrame(rows)
     print("\n  hours from designation change to that book's first move:")
-    print(r.groupby("book").hours.agg(["count", "median", "min"]).round(1).to_string())
-    print("\n  A book that is consistently slow is where a stale number sits.")
+    tab = r.groupby("book").hours.agg(["count", "median", "min"]).round(1)
+    print(tab.to_string())
+
+    cad = capture_cadence(props)
+    if cad is None:
+        print("\n  A book that is consistently slow is where a stale number "
+              "sits.")
+        return
+    floor = cad["median_gap"] / 2
+    print(f"\n  READ THESE AS A RANKING, NOT AS REACTION TIMES.")
+    print(f"  The capture runs {cad['per_day']:.1f} passes a day "
+          f"({cad['passes']} total), median {cad['median_gap']:.1f}h apart "
+          f"and {cad['p75_gap']:.1f}h at p75 --")
+    print(f"  the cron asks for 12 a day and the scheduler delivers a "
+          f"fraction of that")
+    print(f"  (see .github/workflows/README.md). A price change is first SEEN "
+          f"at the next")
+    print(f"  pass, so a book that repriced in ten minutes is recorded about "
+          f"{floor:.1f}h late")
+    print(f"  on average. No median here can fall much below that, and the "
+          f"numbers above")
+    print(f"  are therefore NOT how fast these books move.")
+    print()
+    print(f"  The ranking does survive -- every book is sampled at the same "
+          f"instants, so a")
+    print(f"  book recorded later really did move later on a shared grid. But "
+          f"only gaps")
+    print(f"  wider than one full pass ({cad['median_gap']:.1f}h) mean "
+          f"anything. Pairs closer")
+    print(f"  than that are indistinguishable:")
+    med = tab["median"].sort_values()
+    for i in range(len(med) - 1):
+        a, b = med.index[i], med.index[i + 1]
+        if med.iloc[i + 1] - med.iloc[i] < cad["median_gap"]:
+            print(f"    {a} ({med.iloc[i]:.1f}h) vs {b} "
+                  f"({med.iloc[i + 1]:.1f}h) -- same, within one pass")
+    spread = med.iloc[-1] - med.iloc[0]
+    print(f"    {med.index[0]} ({med.iloc[0]:.1f}h) vs {med.index[-1]} "
+          f"({med.iloc[-1]:.1f}h) -- {spread / cad['median_gap']:.1f} passes "
+          f"apart, so that")
+    print(f"    contrast is real: the slowest book is where a stale number "
+          f"sits.")
+    print()
+    print(f"  To measure actual reaction times the capture would have to fire "
+          f"far more")
+    print(f"  often than the scheduler allows. The lever is a second workflow "
+          f"in the")
+    print(f"  OTHER wave-pair, not a tighter cron -- same finding as "
+          f"fetch_cfb_splits.")
 
 
 def main():
@@ -391,7 +627,7 @@ def main():
 
     section_devig(board)
     section_calibration(board)
-    section_movement(props)
+    section_movement(board, props)
     section_repricing(props, injuries)
     print()
 
