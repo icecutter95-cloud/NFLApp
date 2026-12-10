@@ -1,0 +1,244 @@
+"""
+The live-claims register: every betting finding still being relied on, each
+re-measured from the database and compared with what was recorded when it was
+first believed.
+
+WHY THIS EXISTS
+The findings in this project live in script docstrings -- nfl_week_board.py,
+nfl_gate_from_weekly_open.py, two_rule_filter_check.py, cfb_horizon_gate.py,
+nfl_record_by_movement.py. That convention is good: a claim sits next to the
+code that produced it, with its date and its caveats. It has one failure mode,
+and this project has already hit it twice.
+
+  1. The numbers are hand-dated snapshots. Nothing re-measures them, so a
+     claim can quietly stop being true as games are added. two_rule_filter_
+     check.py's headline cell went 76.0% -> 62.9% on its first out-of-sample
+     split, and that was only caught because somebody re-ran it by hand.
+  2. Claims in different files drift apart. On 2026-12-10 nfl_week_board.py
+     called the adverse-totals veto 18.2% while cfb_horizon_gate.py measured
+     44.2% for the same rule, and the two files had to be reconciled after
+     the fact.
+
+check_nfl_invariants.py does this for DATA -- row counts, track-record
+figures, provenance guards. Nothing did it for CONCLUSIONS. This does.
+
+HOW TO READ THE OUTPUT
+Each row is a claim, its recorded value and date, and the same measurement
+re-run now. DRIFT flags a rate that has moved 5+ points. GREW flags a sample
+that has grown 20%+, which is the signal to go re-read the claim's caveats
+rather than its headline. A claim crossing break-even in either direction is
+marked with <-- CROSSED.
+
+The recorded anchors are deliberately hardcoded with dates rather than loaded
+from a snapshot file. A snapshot would track run-to-run change; what matters
+here is change since the claim was BELIEVED, which is a human event with a
+date attached.
+
+NOTHING HERE DECIDES ANYTHING. It is a reading instrument. A drifting claim
+is a prompt to re-read the file that owns it -- the caveats are there, not
+here, and most of these claims are provisional by their own admission.
+
+WHAT IS NOT TRACKED, AND WHY
+Nothing from weeks 7-13 of the NFL 2026 season is anchored on open_line: that
+column is an offseason placeholder for those weeks (see log_clv_predictions.py)
+and a claim measured against it cannot be revisited meaningfully. The NFL
+rows below are all graded at the weekly opener or at a horizon price.
+
+Usage:
+    python scripts/track_findings.py
+    python scripts/track_findings.py --nfl
+    python scripts/track_findings.py --cfb
+"""
+
+import argparse
+import warnings
+
+import numpy as np
+import pandas as pd
+from scipy.stats import binomtest, fisher_exact
+
+warnings.filterwarnings("ignore")
+
+from nfl_confirmation_backtest import grade
+
+BREAK_EVEN = 110 / 210
+BAR = 1.5
+TICKET_BAR = 50.0
+DRIFT_PTS = 5.0        # rate points of movement worth flagging
+GROWTH = 0.20          # fractional sample growth worth flagging
+
+
+def wl(res):
+    return (int((res == "win").sum()), int((res == "loss").sum()))
+
+
+def rate(w, l):
+    return w / (w + l) if w + l else float("nan")
+
+
+def wilson(w, l, z=1.96):
+    n = w + l
+    if not n:
+        return (float("nan"), float("nan"))
+    ph = w / n
+    den = 1 + z * z / n
+    c = (ph + z * z / (2 * n)) / den
+    hw = z * np.sqrt(ph * (1 - ph) / n + z * z / (4 * n * n)) / den
+    return (c - hw, c + hw)
+
+
+# ---------------------------------------------------------------- NFL
+def nfl_rows():
+    from nfl_gate_from_weekly_open import load
+    d, path = load()
+    p = path[path.db >= 1].sort_values("db")
+    s = (p.groupby(["game_id", "bet_type"]).head(1)
+         [["game_id", "bet_type", "lvl", "rel"]]
+         .rename(columns={"lvl": "lv1", "rel": "rel1"}))
+    h = d.merge(s, on=["game_id", "bet_type"], how="inner")
+    h["result_1"] = grade(h.bet_type.values, h.lv1.values.astype(float),
+                          h.home_score.values, h.away_score.values,
+                          h.predicted_side.values).values
+    sp = h[h.bet_type == "spread"]
+    to = h[h.bet_type == "total"]
+
+    out = []
+    out.append(("NFL spreads moved >=1.5, at the 1d price", "nfl_week_board",
+                (15, 8), "2026-12-10", wl(sp[sp.rel1 >= BAR].result_1)))
+    out.append(("NFL spreads did not move, 1d price", "nfl_week_board",
+                (50, 53), "2026-12-10", wl(sp[sp.rel1 < BAR].result_1)))
+    out.append(("NFL totals moved >=1.5, at the 1d price", "nfl_week_board",
+                (22, 19), "2026-12-10", wl(to[to.rel1 >= BAR].result_1)))
+    out.append(("NFL totals ran >=1.5 AWAY by 1d  [magnitude disputed]",
+                "nfl_week_board", (4, 18), "2026-12-10",
+                wl(to[to.rel1 <= -BAR].result_wk)))
+
+    # the season record on picks, at the reference that actually existed:
+    # open_line for weeks 5-6 (age 0.0d), the weekly opener from week 7 on
+    d["result_best"] = np.where(d.week <= 6, d.result, d.result_wk)
+    pk = d[d.pick]
+    out.append(("NFL 2026 model picks, blended best estimate",
+                "this session", (45, 44), "2026-12-10",
+                wl(pk.result_best)))
+    out.append(("  of those, spreads", "this session", (34, 32),
+                "2026-12-10", wl(pk[pk.bet_type == "spread"].result_best)))
+    out.append(("  of those, totals", "this session", (11, 12),
+                "2026-12-10", wl(pk[pk.bet_type == "total"].result_best)))
+
+    # RLM: does the ticket filter add anything inside the moved arm?
+    mv = d[(d.peak_wk >= BAR) & d.our_tix.notna()]
+    lo = wl(mv[mv.our_tix < TICKET_BAR].result_wk)
+    hi = wl(mv[mv.our_tix >= TICKET_BAR].result_wk)
+    pv = fisher_exact([list(lo), list(hi)])[1] if sum(lo) and sum(hi) else None
+    return out, [("NFL rule 2 (RLM) contribution inside the moved arm",
+                  "nfl_gate_from_weekly_open", 0.532, "2026-12-09", pv,
+                  f"tix<50 {lo[0]}-{lo[1]} vs tix>=50 {hi[0]}-{hi[1]}")]
+
+
+# ---------------------------------------------------------------- CFB
+def cfb_rows():
+    from cfb_horizon_gate import load, as_of
+    t, path, sp = load()
+    d = as_of(t[t.verified], path, sp, 1.0)
+    s = d[d.bet_type == "spread"]
+    to = d[d.bet_type == "total"]
+    r1s = s.move_T >= BAR
+    kn = s[r1s & s.our_tix.notna()]
+
+    out = []
+    out.append(("CFB no filter, at the 1d price", "cfb_horizon_gate",
+                (369, 356), "2026-12-10", wl(d.result_T)))
+    out.append(("CFB spreads rule 1, at the 1d price", "cfb_horizon_gate",
+                (59, 37), "2026-12-10", wl(s[r1s].result_T)))
+    out.append(("CFB spreads rule 1+2, at the 1d price", "cfb_horizon_gate",
+                (34, 14), "2026-12-10",
+                wl(s[r1s & (s.our_tix < TICKET_BAR)].result_T)))
+    out.append(("CFB totals rule 1, at the 1d price", "cfb_horizon_gate",
+                (44, 35), "2026-12-10", wl(to[to.move_T >= BAR].result_T)))
+    out.append(("CFB totals ran >=1.5 AWAY by 1d", "cfb_horizon_gate",
+                (34, 43), "2026-12-10",
+                wl(to[to.move_T <= -BAR].result_T)))
+
+    lo = wl(kn[kn.our_tix < TICKET_BAR].result_T)
+    hi = wl(kn[kn.our_tix >= TICKET_BAR].result_T)
+    pv = fisher_exact([list(lo), list(hi)])[1] if sum(lo) and sum(hi) else None
+    return out, [("CFB rule 2 contribution, spreads, at 1d",
+                  "cfb_horizon_gate", 0.4499, "2026-12-10", pv,
+                  f"tix<50 {lo[0]}-{lo[1]} vs tix>=50 {hi[0]}-{hi[1]}")]
+
+
+def report(rows):
+    print(f"\n  {'claim':<52} {'recorded':>14} {'now':>14}  flags")
+    print(f"  {'-'*52} {'-'*14} {'-'*14}  {'-'*20}")
+    for label, owner, rec, when, now in rows:
+        rw, rl = rec
+        nw, nl = now
+        rr, nr = rate(rw, rl), rate(nw, nl)
+        flags = []
+        if rw + rl and nw + nl:
+            if abs(nr - rr) * 100 >= DRIFT_PTS:
+                flags.append("DRIFT")
+            if (nw + nl) >= (rw + rl) * (1 + GROWTH):
+                flags.append("GREW")
+            if (rr >= BREAK_EVEN) != (nr >= BREAK_EVEN):
+                flags.append("<-- CROSSED break-even")
+        rtag = f"{rw}-{rl} {rr:.1%}"
+        ntag = f"{nw}-{nl} {nr:.1%}" if nw + nl else "n=0"
+        print(f"  {label:<52} {rtag:>14} {ntag:>14}  {' '.join(flags)}")
+        if nw + nl:
+            lo, hi = wilson(nw, nl)
+            pv = binomtest(nw, nw + nl, BREAK_EVEN,
+                           alternative="greater").pvalue
+            print(f"      95% [{lo:.1%}, {hi:.1%}]  p={pv:.3f}   "
+                  f"({owner}, {when})")
+
+
+def report_p(rows):
+    for label, owner, rec, when, now, detail in rows:
+        if now is None:
+            print(f"\n  {label}\n    recorded p={rec:.4f} -> not measurable now")
+            continue
+        moved = "DRIFT" if abs(now - rec) > 0.15 else ""
+        cross = ("<-- CROSSED 0.05" if (rec < 0.05) != (now < 0.05) else "")
+        print(f"\n  {label}")
+        print(f"    recorded p={rec:.4f} ({owner}, {when})  ->  "
+              f"now p={now:.4f}   {moved} {cross}")
+        print(f"    {detail}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--nfl", action="store_true")
+    ap.add_argument("--cfb", action="store_true")
+    a = ap.parse_args()
+    both = not (a.nfl or a.cfb)
+
+    print("=" * 94)
+    print("LIVE CLAIMS REGISTER -- recorded value vs the same measurement "
+          "re-run now")
+    print("=" * 94)
+    print(f"  break-even {BREAK_EVEN:.1%} | DRIFT = rate moved "
+          f"{DRIFT_PTS:.0f}+ pts | GREW = sample up {GROWTH:.0%}+")
+
+    if both or a.nfl:
+        print("\n" + "=" * 94 + "\nNFL\n" + "=" * 94)
+        rows, prow = nfl_rows()
+        report(rows)
+        report_p(prow)
+    if both or a.cfb:
+        print("\n" + "=" * 94 + "\nCOLLEGE\n" + "=" * 94)
+        rows, prow = cfb_rows()
+        report(rows)
+        report_p(prow)
+
+    print("\n" + "=" * 94)
+    print("A flagged row is a prompt to re-read the file that owns the claim.")
+    print("The caveats live there. Most of these are provisional by their own")
+    print("admission -- in particular every CFB cell is in-sample on one")
+    print("season, and that file's first out-of-sample split cost its")
+    print("headline thirteen points.")
+    print("=" * 94)
+
+
+if __name__ == "__main__":
+    main()
