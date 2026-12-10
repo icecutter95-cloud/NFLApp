@@ -77,6 +77,31 @@ test. Movement by itself is the only sub-0.05 result in this whole body of
 work, so RLM is not a refinement on this sample -- it just splits a working
 signal into two smaller pieces.
 
+TOUCHED IS NOT CLOSED -- THREE TIERS, POOLED
+The bar is on the PEAK: "ever reached +1.5 at any snapshot between the weekly
+opener and kickoff". Holding it to the close is a different, stricter set:
+
+    closed >= +1.5   (lookahead)   45-23   66.2%   p=0.015   n=68
+    ever touched +1.5 (observable) 56-46   54.9%   p=0.341   n=102
+      touched then gave it back    11-23   32.4%
+    never touched +1.5            64-88-4  42.1%
+
+So the ordering is: holding the move to the close is strong but unknowable in
+advance; touching it is weak but knowable; and acting on the touch at the
+price the touch creates is nothing at all (50.0%, see above). The 34 picks
+that touched and gave it back are what pull the touched set down from 66% to
+55%. Totals reach 65.9% (p=0.057) on the CLOSED measure and 51.7% on the
+touched one -- that gap is the lookahead, not an edge.
+
+RLM IS NOT A BETTER SUBSET, JUST A SMALLER ONE
+    RLM (moved + tix<50)        34-23  59.6%
+    all moved (the parent)      54-41  56.8%
+    the part RLM discards       20-18  52.6%    Fisher p=0.532
+and at the trigger price both RLM and all-moved are exactly 50.0%. It raises
+the point estimate 2.8 points on a comparison that cannot resolve it, and
+contributes nothing where it would have to be bet. Not "promising but
+underpowered" -- indistinguishable.
+
 MARKETS DIFFER, AND THAT PART IS WORTH KEEPING
     spreads   moved +1.5  23-12  65.7% (p=0.078)   did not  38-40-3  48.7%
     totals    moved +1.5  31-29  51.7%             did not    23-46  33.3%
@@ -247,6 +272,29 @@ def pooled(d):
     print(f"    POOLED moved {a[0]}-{a[1]} vs did not {b[0]}-{b[1]}"
           f"   Fisher p={fisher_exact([a, b])[1]:.4f}")
     print("    (the official-picks-only version reads p=0.170 on n=28)")
+
+    print()
+    print("  TOUCHED vs CLOSED -- the three tiers of this signal")
+    print("    CLOSED is the stricter, SMALLER set and much stronger, but")
+    print("    the close is not knowable in advance -- it is the same trap")
+    print("    as the original 73.7%. TOUCHED is the observable version.")
+    row(d[d.close_wk >= 1.5], "closed >= +1.5  (LOOKAHEAD)", indent=6)
+    row(d[d.peak_wk >= 1.5], "ever touched +1.5 (observable)", indent=6)
+    row(d[(d.peak_wk >= 1.5) & (d.close_wk < 1.5)],
+        "  touched then gave it back", indent=6)
+    row(d[d.peak_wk < 1.5], "never touched +1.5", indent=6)
+    nt = int((d.peak_wk >= 1.5).sum())
+    nc = int((d.close_wk >= 1.5).sum())
+    print(f"      touched n={nt}, closed n={nc}. The {nt - nc} that touched",
+          "and gave it back are what dilute the touched set.")
+    print()
+    print("    by market, touched vs closed:")
+    for bt in ("spread", "total"):
+        sub = d[d.bet_type == bt]
+        row(sub[sub.peak_wk >= 1.5], f"{bt}s, touched", indent=6)
+        row(sub[sub.close_wk >= 1.5], f"{bt}s, closed (LOOKAHEAD)", indent=6)
+    print("      totals look strong on the CLOSED measure only; that is the")
+    print("      lookahead column, so it is not bankable.")
 
     print()
     print("  POOLED LADDER -- monotone here, unlike the gated version")
