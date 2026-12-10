@@ -126,6 +126,21 @@ warnings.filterwarnings("ignore")
 from score_week import fetch_all, ts
 from nfl_confirmation_backtest import grade
 
+# Postseason starts here, BY KICKOFF DATE, because `week` cannot be trusted
+# for it. Measured 2026-12-10: of the 10 spread markets kicking after 12-07,
+# eight carry week=1 (KENNESAW_ST @ TULSA, CINCINNATI @ ALABAMA, BOISE_ST @
+# TEXAS, TEXAS_TECH @ MIAMI_FL and four more) and one carries week=NULL. Only
+# ARMY @ NAVY on 12-12 is correctly labelled, and it is regular season. So any
+# grouping by week silently files bowls under week 1.
+#
+# Bowls are also APPLES TO ORANGES on the modelling side, not just the
+# labelling side: build_cfb_dataset.py fetches seasonType="regular" in three
+# places, so the models have never seen a postseason game, and
+# log_cfb_predictions.py logs them anyway as a deliberate extrapolation. They
+# are therefore reported SEPARATELY and never pooled into a regular-season
+# cell. They are a second sample, not more of the first one.
+POSTSEASON_FROM = pd.Timestamp("2026-12-15", tz="UTC")
+
 MOVE_BAR = 1.5          # rule 1, same bar as two_rule_filter_check.py
 TICKET_BAR = 50.0       # rule 2, same bar
 WINDOW = 10             # = WEEKLY_OPEN_WINDOW_DAYS in log_cfb_predictions.py
@@ -143,6 +158,7 @@ def load():
     t["kick"] = ts(t.commence_time)
     t["toward"] = np.where(t.predicted_side.isin(["home", "under"]),
                            -1.0, 1.0)
+    t["phase"] = np.where(t.kick >= POSTSEASON_FROM, "postseason", "regular")
 
     # verified = an append-only log entry exists from before kickoff
     lg = pd.DataFrame(fetch_all("cfb_prediction_log",
@@ -315,12 +331,34 @@ def main():
     print(f"{len(t)} graded picks with a side and a {BOOK} opener inside "
           f"{WINDOW}d | {int(t.verified.sum())} verified pre-kickoff")
     use = t if a.all else t[t.verified]
-    print(f"using {'ALL' if a.all else 'VERIFIED'} -> {len(use)} picks")
+    reg = use[use.phase == "regular"]
+    post = use[use.phase == "postseason"]
+    print(f"using {'ALL' if a.all else 'VERIFIED'} -> {len(use)} picks "
+          f"({len(reg)} regular, {len(post)} postseason)")
 
     for T in HORIZONS:
-        d = as_of(use, path, sp, T)
+        d = as_of(reg, path, sp, T)
         if len(d):
             run(d, T)
+
+    print(f"\n{'='*72}\nPOSTSEASON, REPORTED SEPARATELY -- never pooled above"
+          f"\n{'='*72}")
+    if post.empty:
+        print("  no graded postseason picks yet.")
+    else:
+        d = as_of(post, path, sp, 1.0)
+        if d.empty:
+            print("  postseason picks exist but none has a price 1 day out.")
+        else:
+            run(d, 1.0)
+    print("""
+  The models have never seen a postseason game -- build_cfb_dataset.py takes
+  seasonType="regular" only -- so a bowl cell is an out-of-sample test of a
+  DIFFERENT population, not a continuation of the regular-season sample. It
+  cannot confirm or refute the cells above on its own. Read it as its own
+  question: does the movement signal survive in a game type the model was
+  never fit on, with three weeks of layoff and opt-outs the features do not
+  encode?""")
     if a.compare:
         compare()
 

@@ -100,6 +100,41 @@ both pairs is served at every wake-up instead of every other one. That is what
 `fetch_cfb_splits.py` has and what `fetch_cfb_odds.py` lacked when it was
 landing 2.75 times a day beside splits' 8.5.
 
+## A WEEKLY cron is served, and that bounds the section above (2026-12-10)
+
+The table above measures only 2-3 hourly workflows, and the conclusion "read a
+`cron:` line as an intention, not a cadence" was drawn from them. It does not
+generalise downward. `fetch-results` asks for one run a week, Tuesday 13:00
+UTC, and over 19 consecutive weeks it was served every single time:
+
+| | |
+|---|---|
+| scheduled runs, 2026-08-04 to 12-08 | 19 |
+| gaps between runs | only 6 or 7 days -- no week ever skipped |
+| fired on the asked-for Tuesday | 18 of 19 |
+| lateness | 0.6h in August drifting to 10.8h in December, once 22.4h |
+| failures | 1 (2026-10-27) |
+
+So the DAY is reliable and the HOUR is not, which is exactly what the wave
+model predicts: a weekly interval sits far below the ~5h wake gap, so the run
+is always due at the next wake and never has to compete for a turn. The
+README's own words already anticipated this -- "nor does asking less often
+lose one, so long as the interval stays well under the ~5h wake gap" -- and
+this is the measurement behind that clause rather than an exception to it.
+
+Note the lateness TREND, which is the part worth watching: it has grown
+monotonically from ~35 minutes to ~11 hours across the season, and on 12-02 it
+crossed midnight and landed on Wednesday. Anything scheduled weekly here must
+therefore tolerate running most of a day late, and must not assume same-day
+ordering against another workflow. `track-findings` is attached to this
+workflow via `needs:` rather than its own `cron:` for that reason -- a
+`needs:` edge is the only ordering guarantee available, and the wave scheduler
+will not honour two separate cron lines in sequence.
+
+What this does NOT license is adding weekly crons freely. Four workflows at
+2-3 hourly already soak up the wake-ups; a fifth frequent one would take a
+turn from them. A weekly job is nearly free because it is due so rarely.
+
 ## pg_cron is the only scheduler here that keeps its promises
 
 `refresh-odds` (pg_cron, hourly, the only writer of `line_history`) delivered

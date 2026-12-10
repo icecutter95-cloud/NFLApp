@@ -38,6 +38,17 @@ NOTHING HERE DECIDES ANYTHING. It is a reading instrument. A drifting claim
 is a prompt to re-read the file that owns it -- the caveats are there, not
 here, and most of these claims are provisional by their own admission.
 
+POSTSEASON IS TRACKED SEPARATELY, AND THAT IS NOT A TECHNICALITY
+The CFB anchors are regular-season only. build_cfb_dataset.py fetches
+seasonType="regular" in three places, so the models have never seen a bowl or
+a playoff game; log_cfb_predictions.py logs them anyway as a declared
+extrapolation. Pooling them would move an anchor for a reason unrelated to
+whether the claim is wrong. They get their own rows, anchored at 0-0.
+
+The split is by KICKOFF DATE, not by `week`, because week cannot do it: of the
+ten December spread markets, eight carry week=1 and one carries NULL. Only
+ARMY @ NAVY on 12-12 is labelled correctly, and it is regular season.
+
 WHAT IS NOT TRACKED, AND WHY
 Nothing from weeks 7-13 of the NFL 2026 season is anchored on open_line: that
 column is an offseason placeholder for those weeks (see log_clv_predictions.py)
@@ -137,9 +148,21 @@ def nfl_rows():
 
 # ---------------------------------------------------------------- CFB
 def cfb_rows():
+    """CFB claims, REGULAR SEASON ONLY.
+
+    The anchors below were recorded on a 732-pick regular-season sample. Bowls
+    and the playoff are a different population -- the models were fit on
+    seasonType="regular" only and have never seen a postseason game -- so
+    letting them flow into these rows would move an anchor for a reason that
+    has nothing to do with the claim being wrong. They get their own rows via
+    cfb_postseason_rows(), and the two are never pooled.
+
+    Note that `week` cannot do this split: eight of the ten December spread
+    markets carry week=1 and one carries NULL. The cut is by kickoff date.
+    """
     from cfb_horizon_gate import load, as_of
     t, path, sp = load()
-    d = as_of(t[t.verified], path, sp, 1.0)
+    d = as_of(t[t.verified & (t.phase == "regular")], path, sp, 1.0)
     s = d[d.bet_type == "spread"]
     to = d[d.bet_type == "total"]
     r1s = s.move_T >= BAR
@@ -165,6 +188,35 @@ def cfb_rows():
     return out, [("CFB rule 2 contribution, spreads, at 1d",
                   "cfb_horizon_gate", 0.4499, "2026-12-10", pv,
                   f"tix<50 {lo[0]}-{lo[1]} vs tix>=50 {hi[0]}-{hi[1]}")]
+
+
+def cfb_postseason_rows():
+    """Bowls and the playoff, tracked on their own. Anchored at 0-0 on
+    purpose: there was nothing graded when the register was written, so any
+    record here is new information rather than drift in an existing claim.
+
+    This is the out-of-sample split the regular-season cells badly need, and
+    it is NOT a clean one. Read a result here as "does the signal survive in a
+    game type the model was never fit on", not as "the 61.5% was right/wrong".
+    """
+    from cfb_horizon_gate import load, as_of
+    t, path, sp = load()
+    post = t[t.verified & (t.phase == "postseason")]
+    if post.empty:
+        return []
+    d = as_of(post, path, sp, 1.0)
+    if d.empty:
+        return []
+    s = d[d.bet_type == "spread"]
+    to = d[d.bet_type == "total"]
+    return [
+        ("CFB POSTSEASON no filter, 1d price", "cfb_horizon_gate",
+         (0, 0), "2026-12-10", wl(d.result_T)),
+        ("CFB POSTSEASON spreads rule 1, 1d price", "cfb_horizon_gate",
+         (0, 0), "2026-12-10", wl(s[s.move_T >= BAR].result_T)),
+        ("CFB POSTSEASON totals rule 1, 1d price", "cfb_horizon_gate",
+         (0, 0), "2026-12-10", wl(to[to.move_T >= BAR].result_T)),
+    ]
 
 
 def report(rows):
@@ -226,10 +278,24 @@ def main():
         report(rows)
         report_p(prow)
     if both or a.cfb:
-        print("\n" + "=" * 94 + "\nCOLLEGE\n" + "=" * 94)
+        print("\n" + "=" * 94 + "\nCOLLEGE -- REGULAR SEASON\n" + "=" * 94)
         rows, prow = cfb_rows()
         report(rows)
         report_p(prow)
+
+        print("\n" + "=" * 94 +
+              "\nCOLLEGE -- POSTSEASON (separate sample, never pooled above)"
+              "\n" + "=" * 94)
+        prows = cfb_postseason_rows()
+        if not prows:
+            print("  nothing graded yet. Bowls and the playoff run "
+                  "2026-12-15 onward.")
+        else:
+            report(prows)
+        print("  Apples to oranges by construction: the models were fit on "
+              "regular-season\n  games only, so these test a population they "
+              "have never seen. A record here\n  is its own question, not a "
+              "verdict on the regular-season cells.")
 
     print("\n" + "=" * 94)
     print("A flagged row is a prompt to re-read the file that owns the claim.")
