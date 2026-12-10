@@ -173,6 +173,30 @@ has run.
 Judge the NFL two-rule set at ~40 picks; at ~3 a week that is most of a
 season, which is itself the argument for trusting the college result first.
 
+THE HORIZON READ THIS FILE ASKED FOR HAS NOW BEEN RUN -- cfb_horizon_gate.py
+Two of its results bear directly on the numbers above.
+
+1. The college edge largely SURVIVES being read honestly, which is this
+   file's central claim and is now tested rather than argued. Reading rule 1,
+   the ticket split and the bet price all as of T=1d: spreads rule 1+2 come
+   back 70.8% against 76.8% here, and rule 1 alone holds 61.5% (n=96,
+   p=0.046, Wilson [51.5%, 70.6%]). Separation also strengthens as the
+   horizon shortens, T=4d 56.2% -> T=0.5d 59.5%, so the signal is in LATE
+   movement and the bet has to be placed near kickoff.
+
+2. RULE 2 IS INERT WHEN READ AT A HORIZON, which contradicts the sweep above.
+   Within rule-1 college spreads, tix<50 is 70.8% and tix>=50 is 60.7%,
+   Fisher p=0.4499; on totals it is 54.1% vs 55.3%, p=1.0000. The sweep is
+   monotone in rule 2 because it reads tickets at the LAST PRE-KICKOFF
+   capture -- after sharp money has landed. Read at the moment you would bet,
+   the ticket filter adds nothing, and the NFL said the same (p=0.532).
+   So the 68.8% both-rules cell is better understood as rule 1 plus a lucky
+   subset than as two independent gates agreeing.
+
+The veto section's own caveat is also now answered, and against itself: the
+horizon-read veto is 44.2% on college totals, not the 21-29% this file
+measures at the close. The direction holds; the magnitude does not.
+
 Usage:
     python scripts/two_rule_filter_check.py
 """

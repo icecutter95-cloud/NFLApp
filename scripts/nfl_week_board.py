@@ -52,6 +52,17 @@ at the better number you would now get it is still 36.4%, so the veto is not
 a pricing artifact. Spreads show nothing of the kind: adverse movement there
 is 50.0% at the improved price, a coin flip rather than a warning.
 
+CORRECTED 2026-12-10 BY THE COLLEGE SAMPLE -- 18% IS TOO STRONG
+cfb_horizon_gate.py runs the same horizon-read veto on 732 verified college
+picks, three and a half times the sample behind the cell above:
+    CFB totals ran >=1.5 away by T=1d   34-43  44.2%  (p=0.203 vs the rest)
+    CFB spreads ran >=1.5 away by T=1d  25-29  46.3%  (p=0.463)
+Mildly bad, not catastrophic, and not separable. The 4-18 above rests on 22
+games and is most likely small-sample extremity pointing the same way. Read
+adverse movement as a soft negative in both sports. The DIRECTION replicates;
+the magnitude does not, and the p=0.017 should not be quoted as if it will
+hold up.
+
 THE STALE OPENER DID NOT POISON THE SIDES, WHICH IS WORTH KNOWING
 Weeks 7-13 froze picks against a placeholder (see log_clv_predictions.py). The
 obvious fear is that a pick chosen against a line 5 points off reality is
