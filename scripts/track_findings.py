@@ -228,7 +228,8 @@ def td_rows():
     sample grows every week.
     """
     from td_props_analysis import (board_with_devigs, attach_results,
-                                   consensus_drift, poisson_binomial_z)
+                                   consensus_drift, poisson_binomial_z,
+                                   status_at_kick)
     from score_week import fetch_all
     props = pd.DataFrame(fetch_all("nfl_td_props"))
     if props.empty:
@@ -257,21 +258,41 @@ def td_rows():
                                              g.p_power.to_numpy())
         return (act / exp, z, pv, len(g))
 
+    # the injury-excluded arms are the HONEST versions of the three above:
+    # a player whose last pre-kickoff designation was out or doubtful could
+    # not score, so leaving him in measures dead prices rather than market
+    # attention. Both are tracked -- the raw rows are what was published, the
+    # excluded rows are what should be believed.
+    inj = pd.DataFrame(fetch_all("nfl_injury_log"))
+    dd = status_at_kick(d, inj) if not inj.empty else d.assign(status_pre=None)
+    sick = dd.status_pre.isin(["out", "doubtful"])
+    cl = dd[~sick]
+
     return [r for r in [
         ("TD props: flat players vs their closing price", "td_props_analysis",
          0.81, "2026-12-10", ratio(d[d.drift.abs() < 0.01])),
+        ("  same, excluding out/doubtful at kickoff", "td_props_analysis",
+         0.88, "2026-12-10", ratio(cl[cl.drift.abs() < 0.01])),
         ("TD props: price shortened >=1pt", "td_props_analysis",
          1.02, "2026-12-10", ratio(d[d.drift >= 0.01])),
+        ("  same, excluding out/doubtful", "td_props_analysis",
+         1.08, "2026-12-10", ratio(cl[cl.drift >= 0.01])),
         ("TD props: price drifted out >=1pt", "td_props_analysis",
          1.11, "2026-12-10", ratio(d[d.drift <= -0.01])),
+        ("  same, excluding out/doubtful  [unexpected, not claimed]",
+         "td_props_analysis", 1.16, "2026-12-10",
+         ratio(cl[cl.drift <= -0.01])),
+        ("TD props: DEAD prices (flat + ruled out) -- avoid, not a bet",
+         "td_props_analysis", 0.07, "2026-12-10",
+         ratio(dd[sick & (dd.drift.abs() < 0.01)])),
     ] if r[4] is not None]
 
 
 def report_ratio(rows):
     """Actual/expected rows. 1.00 is neutral; there is no break-even."""
-    print(f"\n  {'claim':<48} {'recorded':>9} {'now':>9} {'z':>7} "
+    print(f"\n  {'claim':<56} {'recorded':>9} {'now':>9} {'z':>7} "
           f"{'p':>7} {'n':>6}  flags")
-    print(f"  {'-'*48} {'-'*9} {'-'*9} {'-'*7} {'-'*7} {'-'*6}  {'-'*12}")
+    print(f"  {'-'*56} {'-'*9} {'-'*9} {'-'*7} {'-'*7} {'-'*6}  {'-'*12}")
     for label, owner, rec, when, now in rows:
         r, z, pv, n = now
         flags = []
@@ -279,9 +300,8 @@ def report_ratio(rows):
             flags.append("DRIFT")
         if (rec < 1.0) != (r < 1.0):
             flags.append("<-- CROSSED 1.00")
-        print(f"  {label:<48} {rec:9.2f} {r:9.2f} {z:+7.2f} {pv:7.3f} "
+        print(f"  {label:<56} {rec:9.2f} {r:9.2f} {z:+7.2f} {pv:7.3f} "
               f"{n:6d}  {' '.join(flags)}")
-        print(f"      ({owner}, {when})")
 
 
 def report(rows):
@@ -372,9 +392,16 @@ def main():
         else:
             report_ratio(tr)
             print("  Still phase 0: captured and graded, never modelled or "
-                  "bet. The flat row\n  has an unresolved confound -- a player "
-                  "ruled OUT after posting and never\n  repriced is flat by "
-                  "construction. See td_props_analysis.py.")
+                  "bet.")
+            print("  The injury confound was CHECKED 2026-12-10 and is real "
+                  "but partial -- the")
+            print("  flat row moves 0.81 -> 0.88 and stays significant, so "
+                  "about a third of it")
+            print("  was dead prices. The excluded rows are the ones to "
+                  "believe. The 1.16")
+            print("  drifted-out row is unexpected and deliberately not "
+                  "claimed; it points the")
+            print("  opposite way to the hypothesis. See td_props_analysis.py.")
 
     print("\n" + "=" * 94)
     print("A flagged row is a prompt to re-read the file that owns the claim.")

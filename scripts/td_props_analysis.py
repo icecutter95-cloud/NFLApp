@@ -57,15 +57,51 @@ answerable for weeks.
                 on a player with no market is closer to fiction than to a
                 price.
 
-                NOT YET RULED OUT, and it is the obvious mechanical
-                explanation: a player ruled OUT after his price was posted and
-                never repriced is flat by construction and cannot score. That
-                would make the flat row a measure of dead prices rather than
-                of market attention. It is testable against nfl_injury_log --
-                exclude players whose status went out/doubtful before kickoff
-                and re-run -- and nobody has done it. Until that is run, read
-                the flat row as "no-movement flags a price nobody is
-                standing behind", not as a bettable signal.
+                CONFOUND CHECKED 2026-12-10, AND IT IS REAL BUT PARTIAL.
+                The suspicion was that a player ruled OUT after his price was
+                posted, and never repriced, is flat by construction and cannot
+                score -- making the flat row a measure of dead prices rather
+                than of market attention. Excluding every player-market whose
+                last pre-kickoff designation in nfl_injury_log was out or
+                doubtful (471 of 9,172):
+
+                                        all      excl. out/doubtful
+                  shortened >=1pt    1.02 p=0.773   1.08  z=+1.00  p=0.319
+                  flat within 1pt    0.81 p=0.000   0.88  z=-2.41  p=0.016
+                  drifted out >=1pt  1.11 p=0.056   1.16  z=+2.77  p=0.006
+
+                The flat row moves 0.81 -> 0.88 and STAYS significant. So
+                roughly a third of the shortfall was dead prices and the rest
+                is not: at the same quoted probability, a player nobody
+                repriced is still ~12% worse than his price says. The finding
+                survives its own best counter-explanation, weakened.
+
+                THE DEAD PRICES THEMSELVES ARE THE STRONGEST EFFECT HERE.
+                The 375 excluded flat player-markets scored 2 times against
+                29.1 expected -- a ratio of 0.07. Books leave a number up on a
+                man who cannot play, and that number is worth almost nothing.
+                It is also not a bet: the designation is public before
+                kickoff, so this is a thing to avoid, not an edge to take.
+
+                ONE UNEXPECTED RESULT, FLAGGED NOT CLAIMED. After the
+                exclusion the DRIFTED-OUT arm is the significant one: ratio
+                1.16, z=+2.77, p=0.006 on 1,576 markets -- players whose price
+                lengthened but who played anyway beat their closing price.
+                That is the opposite direction to the hypothesis this section
+                was built to test. Treat it as a hypothesis for next season,
+                not a finding: it is one of three arms at one of several
+                thresholds, the exclusion that produced it removed 61 dead
+                markets from this very arm, and it is in-sample on a partial
+                season. Nothing has been bet on it.
+
+                COVERAGE LIMIT. Only 38.1% of graded player-markets carry any
+                pre-kickoff designation, the log began 2026-10-09, and 122
+                markets kicked off before it existed. Absence from the log is
+                treated as "never designated", NOT as healthy, and the
+                exclusion removes only EXPLICIT out/doubtful -- so players who
+                were questionable and sat are still in the clean arm. The
+                check therefore understates the confound rather than
+                overstating it.
 
   4  REPRICING  A RANKING ONLY, and a coarse one. Capture passes arrive 3.4 a
                 day, median 6.5h apart, against the 12 the cron asks for. A
@@ -90,6 +126,7 @@ Usage:
     python scripts/td_props_analysis.py --market first
 """
 
+import re
 import sys
 import warnings
 
@@ -407,6 +444,57 @@ def poisson_binomial_z(hit, p):
     return act, exp, z, 2 * norm.sf(abs(z))
 
 
+def norm_name(x):
+    """Loose player-name key: case, punctuation and generational suffix.
+
+    The props feed and the injury log are different sources (Odds API vs the
+    designation scrape), so "A.J. Brown" must match "AJ Brown" and "Marvin
+    Harrison Jr." must match "Marvin Harrison". Nothing fuzzier than this --
+    an edit-distance match would silently pair brothers and team-mates with
+    the same surname, and a wrong pairing here manufactures the very exclusion
+    the check is trying to measure.
+    """
+    x = str(x).lower()
+    x = re.sub(r"[.'`\-]", "", x)
+    x = re.sub(r"\s+(jr|sr|ii|iii|iv|v)$", "", x)
+    return re.sub(r"\s+", " ", x).strip()
+
+
+def status_at_kick(d, injuries):
+    """Each player-market's last designation observed BEFORE kickoff.
+
+    Returns the frame with `status_pre` added: 'out', 'doubtful',
+    'questionable', 'cleared', or NaN for a player the log never mentions.
+
+    NaN is NOT the same as healthy and must not be recoded as such. The log
+    records only players who ever carried a designation, and it began
+    2026-10-09, so a missing player is usually one who was never on a report
+    -- but for games before the log existed it is simply unknown. The caller
+    reports the three populations separately rather than folding unknown into
+    clean.
+    """
+    if injuries.empty:
+        return d.assign(status_pre=np.nan)
+    inj = injuries.copy()
+    inj["observed_at"] = ts(inj.observed_at)
+    inj["key"] = inj.player_name.map(norm_name)
+    d = d.copy()
+    d["key"] = d.player.map(norm_name)
+
+    # merge every designation onto every player-market, keep the latest that
+    # predates kickoff. Team is deliberately NOT in the join key: the props
+    # feed carries the two teams of the GAME, not the player's own team, so
+    # joining on it would drop every correct match.
+    m = d[["event_id", "market", "player", "key", "kick"]].merge(
+        inj[["key", "observed_at", "status"]], on="key", how="left")
+    m = m[m.observed_at < m.kick]
+    last = (m.sort_values("observed_at")
+            .groupby(["event_id", "market", "player"]).tail(1)
+            [["event_id", "market", "player", "status"]]
+            .rename(columns={"status": "status_pre"}))
+    return d.merge(last, on=["event_id", "market", "player"], how="left")
+
+
 def section_movement(board, props):
     print("\n" + "=" * 70)
     print("3. MOVEMENT \u2014 does a shortening price predict scoring,")
@@ -481,6 +569,8 @@ def section_movement(board, props):
         print(f"    {f'{lo:.2f}-{hi:.2f}':<14}" + "".join(cells))
     print("    cells under n=25 print as -- ; x = actual/expected, so x>1.00")
     print("    means the group beat its own closing price")
+
+    flat_injury_check(d, props)
 
     sh, out = groups[0][1], groups[2][1]
     if len(sh) >= 25 and len(out) >= 25:
@@ -583,6 +673,65 @@ def section_repricing(props, injuries):
           f"in the")
     print(f"  OTHER wave-pair, not a tighter cron -- same finding as "
           f"fetch_cfb_splits.")
+
+
+
+def flat_injury_check(d, props):
+    """Is the flat row just dead prices on players who could not play?
+
+    The flat group beats nothing and loses to its own closing price by ~19%.
+    The mechanical explanation is that a player ruled OUT after his price was
+    posted, and never repriced, is flat BY CONSTRUCTION and cannot score. If
+    that is all it is, the result says nothing about market attention.
+
+    Test: drop every player-market whose last pre-kickoff designation was out
+    or doubtful, and re-run. If the flat ratio climbs to ~1.00 the finding was
+    dead prices. If it stays near 0.81 it is not.
+    """
+    print("\n  CONFOUND CHECK -- were the flat players simply unable to play?")
+    injuries = pd.DataFrame(fetch_all("nfl_injury_log"))
+    if injuries.empty:
+        print("    nfl_injury_log is empty; cannot run.")
+        return
+    dd = status_at_kick(d, injuries)
+    span = ts(injuries.observed_at)
+    print(f"    injury log spans {span.min():%Y-%m-%d} to {span.max():%Y-%m-%d}"
+          f" ({len(injuries)} designations)")
+    cov = dd.status_pre.notna().mean()
+    print(f"    player-markets with any pre-kickoff designation: "
+          f"{int(dd.status_pre.notna().sum())} of {len(dd)} ({cov:.1%})")
+    pre_log = (dd.kick < span.min()).sum()
+    if pre_log:
+        print(f"    of the rest, {pre_log} kicked off BEFORE the log existed "
+              f"-- unknown, not healthy")
+    sick = dd.status_pre.isin(["out", "doubtful"])
+    print(f"    out/doubtful at kickoff: {int(sick.sum())}")
+
+    BAR = 0.01
+    arms = [("price SHORTENED >=1pt", lambda f: f.drift >= BAR),
+            ("flat within 1pt", lambda f: f.drift.abs() < BAR),
+            ("price DRIFTED OUT >=1pt", lambda f: f.drift <= -BAR)]
+    for tag, frame in [("ALL graded player-markets", dd),
+                       ("EXCLUDING out/doubtful at kickoff", dd[~sick])]:
+        print(f"\n    {tag}  (n={len(frame)})")
+        for name, sel in arms:
+            g = frame[sel(frame)]
+            if len(g) < 25:
+                print(f"      {name:26s} n={len(g)} --")
+                continue
+            act, exp, z, pv = poisson_binomial_z(g.hit.to_numpy(),
+                                                 g.p_power.to_numpy())
+            print(f"      {name:26s} n={len(g):5d}  ratio {act/exp:5.2f}  "
+                  f"z={z:+5.2f}  p={pv:.3f}")
+
+    g = dd[sick & (dd.drift.abs() < BAR)]
+    if len(g) >= 10:
+        act, exp, z, pv = poisson_binomial_z(g.hit.to_numpy(),
+                                             g.p_power.to_numpy())
+        print(f"\n    the excluded flat players on their own: n={len(g)}, "
+              f"actual {act:.0f} vs expected {exp:.1f} (ratio {act/exp:.2f})")
+        print("    -- a price still quoting a man who cannot play is exactly")
+        print("    the dead number the flat row was suspected of measuring.")
 
 
 def main():
