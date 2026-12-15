@@ -99,13 +99,52 @@ def wilson(w, l, z=1.96):
 
 
 # ---------------------------------------------------------------- NFL
+def at_horizon(path, T, tag):
+    """Level and movement as of the last snapshot at least T days pre-kickoff."""
+    p = path[path.db >= T].sort_values("db")
+    return (p.groupby(["game_id", "bet_type"]).head(1)
+            [["game_id", "bet_type", "lvl", "rel"]]
+            .rename(columns={"lvl": f"lv{tag}", "rel": f"rel{tag}"}))
+
+
+def horizon_rows(d, path):
+    """The 2026-12-15 sweep: the same >=1.5 spread rule read at five horizons,
+    each graded at that horizon's own price. The point of tracking this is
+    that the board's EARLY_T cutoff is set off the 5d cell, which is the
+    smallest and least significant number in the table."""
+    anchors = {"5": (10, 10), "4": (14, 9), "3": (16, 11),
+               "2": (16, 11), "1": (15, 8)}
+    e = d
+    for T, tag in [(5.0, "5"), (4.0, "4"), (3.0, "3"), (2.0, "2"), (1.0, "1")]:
+        e = e.merge(at_horizon(path, T, tag), on=["game_id", "bet_type"],
+                    how="inner")
+    sp = e[e.bet_type == "spread"].copy()
+    out = []
+    for tag in ["5", "4", "3", "2", "1"]:
+        x = sp[sp[f"rel{tag}"] >= BAR].copy()
+        res = grade(x.bet_type.values, x[f"lv{tag}"].values.astype(float),
+                    x.home_score.values, x.away_score.values,
+                    x.predicted_side.values).values
+        out.append((f"NFL spreads >=1.5, read AND priced {tag}d out",
+                    "nfl_week_board", anchors[tag], "2026-12-15", wl(res)))
+
+    # why the sweep slopes: when did the move arrive?
+    one = sp[sp.rel1 >= BAR]
+    for lab, x, anc in [("  of the 1d arm, move already there at 5d",
+                         one[one.rel5 >= BAR], (7, 6)),
+                        ("  of the 1d arm, move arrived after 5d",
+                         one[one.rel5 < BAR], (8, 2))]:
+        res = grade(x.bet_type.values, x.lv1.values.astype(float),
+                    x.home_score.values, x.away_score.values,
+                    x.predicted_side.values).values
+        out.append((lab, "nfl_week_board", anc, "2026-12-15", wl(res)))
+    return out
+
+
 def nfl_rows():
     from nfl_gate_from_weekly_open import load
     d, path = load()
-    p = path[path.db >= 1].sort_values("db")
-    s = (p.groupby(["game_id", "bet_type"]).head(1)
-         [["game_id", "bet_type", "lvl", "rel"]]
-         .rename(columns={"lvl": "lv1", "rel": "rel1"}))
+    s = at_horizon(path, 1.0, "1")
     h = d.merge(s, on=["game_id", "bet_type"], how="inner")
     h["result_1"] = grade(h.bet_type.values, h.lv1.values.astype(float),
                           h.home_score.values, h.away_score.values,
@@ -116,6 +155,7 @@ def nfl_rows():
     out = []
     out.append(("NFL spreads moved >=1.5, at the 1d price", "nfl_week_board",
                 (15, 8), "2026-12-10", wl(sp[sp.rel1 >= BAR].result_1)))
+    out += horizon_rows(d, path)
     out.append(("NFL spreads did not move, 1d price", "nfl_week_board",
                 (50, 53), "2026-12-10", wl(sp[sp.rel1 < BAR].result_1)))
     out.append(("NFL totals moved >=1.5, at the 1d price", "nfl_week_board",

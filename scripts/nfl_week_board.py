@@ -79,11 +79,44 @@ fictional -- which is why the season record had to be re-graded -- but it did
 not systematically degrade which side got named. So a contaminated week's
 board is still usable; read the movement column, not the fed-line column.
 
+WHEN YOU READ IT MATTERS AS MUCH AS WHAT IT SAYS (measured 2026-12-15)
+The 65.2% above is read AND priced 1 day out. Re-reading the same rule at
+other horizons, each graded at that horizon's own price:
+
+    read at   n      W-L-T    rate      ROI
+       5d    21   10-10-1    50.0%    -4.3%
+       4d    24    14-9-1    60.9%   +15.5%
+       3d    27   16-11-0    59.3%   +13.1%
+       2d    27   16-11-0    59.3%   +13.1%
+       1d    24    15-8-1    65.2%   +23.5%
+
+A spread that already qualifies five days out is a coin flip. Decomposing the
+1-day arm by WHEN the move arrived says why:
+
+    move already in place at 5d   7-6-1  53.8%  ROI  +2.6%
+    move arrived after 5d          8-2    80.0%  ROI +52.7%
+    Fisher                                      p = 0.3788
+
+n=10 and n=14 and p=0.38, so this is NOT established. But it is consistent
+with the sweep and it has a mechanism: a move that appears late is more
+likely to be live information, where one sitting there a week out is partly
+the market correcting its own opener. Of 21 spreads qualifying at 5 days,
+only 14 still qualified at 1 day -- a third evaporate.
+
+So the board marks a qualifying spread more than EARLY_T days from kickoff as
+"early" rather than PLAY. That is a deliberately conservative reading of a
+non-significant result: the cost of waiting is measured (mean -0.19 points of
+retrace, and 10-10-1 either way), and the cost of firing early is the 50.0%
+cell. Re-read each row about a day before its own kickoff.
+
 WHAT THIS STILL CANNOT SAY
 Every rate above comes from sides chosen by a model fed the placeholder, so
-none of it describes the fixed logger's output. Week 16 of 2026 onward is the
-first clean sample. n=24 in the one positive cell is nine weeks of one bucket;
-it is a reason to size small, not a reason to size up.
+none of it describes the fixed logger's output. Week 15 of 2026 onward is the first clean
+sample -- verified 2026-12-15, 32/32 week-15 rows carry line_recorded_at with
+a line age at freeze of 0.00-0.02 days, against 0/30 in week 14. n=24 in the one positive cell is nine weeks of one bucket;
+it is a reason to size small, not a reason to size up. The horizon split
+above divides that same 24 into arms of 14 and 10; treat it as a reason to
+wait, not as a second signal to bet on.
 
 Usage:
     python scripts/nfl_week_board.py            # next week with ungraded games
@@ -107,6 +140,8 @@ from nfl_gate_from_weekly_open import load, WINDOW
 
 BAR = 1.5          # the movement bar every bucket above is measured at
 LIVE_T = 1.0       # days before kickoff the history is priced at
+EARLY_T = 4.0      # beyond this many days out, a qualifying spread reads
+                   # "early", not PLAY: the 5d sweep cell is 50.0% / -4.3%
 
 
 def board(week):
@@ -152,6 +187,8 @@ def board(week):
     # + = the market came TOWARD our side, so betting now concedes that much
     d["move"] = (d.cur - d.wk_open) * d.toward
     d["fed_gap"] = (d.open_line - d.wk_open).abs()
+    # how far from kickoff we are RIGHT NOW -- the horizon the sweep indexes
+    d["d2k"] = (d.kick - pd.Timestamp.utcnow()).dt.total_seconds() / 86400
     return attach_splits(d), mv
 
 
@@ -196,6 +233,9 @@ def verdict(r):
             return "pass", "totals moved: 53.7% = vig"
         return "pass", "flat totals: 36.4%, -31% ROI"
     if r.move >= BAR:
+        if pd.notna(r.get("d2k")) and r["d2k"] > EARLY_T:
+            return "early", (f"qualifies, but {r['d2k']:.1f}d out: the 5d cell "
+                             f"is 50.0%, -4% ROI -- re-read at {LIVE_T:.0f}d")
         return "PLAY", f"spreads moved: 65.2%, +24% ROI (concede {r.move:.1f})"
     if r.move <= -BAR:
         return "pass", "spreads moved away: 50.0% even at the better number"
@@ -212,6 +252,7 @@ def show_board(d):
             game=f"{r.away_team} @ {r.home_team}",
             mkt=r.bet_type[:3].upper(),
             gate="PICK" if r.pick else "",
+            d2k="--" if pd.isna(r.d2k) else f"{r.d2k:+.1f}",
             opener=label(r, "wk_open"),
             now=label(r, "cur"),
             moved="--" if pd.isna(r.move) else f"{r.move:+.1f}",
@@ -229,15 +270,25 @@ def show_board(d):
     print(f"  exactly what betting now costs us against the opener.")
     print(f"  fed/gap = the line the model was actually given, and how far that")
     print(f"  sat from the real opener. Large gaps are the placeholder bug; the")
-    print(f"  gap does NOT predict losses (p=0.669), so it is context only.\n")
+    print(f"  gap does NOT predict losses (p=0.669), so it is context only.")
+    print(f"  d2k = days to kickoff. A qualifying spread more than {EARLY_T:.0f}d")
+    print(f"  out reads 'early', not PLAY: read at 5d that bucket is 50.0% and")
+    print(f"  -4.3% ROI, against 65.2% / +23.5% read at 1d. Re-read it later.\n")
 
     plays = d[[verdict(r)[0] == "PLAY" for _, r in d.iterrows()]]
+    early = d[[verdict(r)[0] == "early" for _, r in d.iterrows()]]
     vetoes = d[[verdict(r)[0] == "VETO" for _, r in d.iterrows()]]
     print(f"  PLAY ({len(plays)}):")
     for _, r in plays.sort_values("move", ascending=False).iterrows():
         print(f"    {label(r, 'cur'):14s} ({r.away_team} @ {r.home_team})"
               f"  opener {label(r, 'wk_open'):14s} moved {r.move:+.1f}"
-              f"  {'PICK' if r.pick else 'not a pick'}")
+              f"  {r.d2k:+.1f}d  {'PICK' if r.pick else 'not a pick'}")
+    if len(early):
+        print(f"  EARLY -- qualifies, too far out to price ({len(early)}):")
+        for _, r in early.sort_values("d2k").iterrows():
+            print(f"    {label(r, 'cur'):14s} ({r.away_team} @ {r.home_team})"
+                  f"  opener {label(r, 'wk_open'):14s} moved {r.move:+.1f}"
+                  f"  {r.d2k:+.1f}d  {'PICK' if r.pick else 'not a pick'}")
     if len(vetoes):
         print(f"  VETO ({len(vetoes)}):")
         for _, r in vetoes.iterrows():
