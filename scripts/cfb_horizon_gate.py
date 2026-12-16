@@ -169,17 +169,48 @@ def load():
                  .drop_duplicates().values))
     t["verified"] = [(r.game_id, r.bet_type) in ok for r in t.itertuples()]
 
+    # home_team is selected and RESPECTED, not assumed. A neutral-site game
+    # has no true home team and the upstream odds feed can swap which side it
+    # calls home mid-week, re-signing spread_home with it. Measured
+    # 2026-12-16, FRESNO_ST -4.0 became SOUTH_ALABAMA +4.0 between two
+    # snapshots four hours apart: the same line, written twice from opposite
+    # ends. Each row is correct GIVEN ITS OWN home_team, so the rows are not
+    # corrupt -- but joining on game_id alone and reading spread_home as one
+    # series turns that into a phantom move of twice the line.
     lh = pd.DataFrame(fetch_all("cfb_line_history",
-                                columns="game_id,book,commence_time,"
-                                        "recorded_at,spread_home,total"))
+                                columns="game_id,book,home_team,away_team,"
+                                        "commence_time,recorded_at,"
+                                        "spread_home,total"))
     lh = lh[lh.book == BOOK].copy()
     lh["rec"] = ts(lh.recorded_at)
     lh["ck"] = ts(lh.commence_time)
     lh = lh.dropna(subset=["rec", "ck"])
+    lh = lh.rename(columns={"home_team": "feed_home",
+                            "away_team": "feed_away"})
 
-    m = t[["game_id", "bet_type", "kick", "toward"]].merge(
-        lh, on="game_id", how="inner")
+    m = t[["game_id", "bet_type", "kick", "toward", "home_team",
+           "away_team"]].merge(lh, on="game_id", how="inner")
     m = m[(m.ck - m.kick).abs() <= pd.Timedelta(days=1)]
+
+    # Re-express every snapshot in cfb_tracking's orientation, which is the
+    # one predicted_side and `toward` are defined against. Totals are
+    # orientation-free and must not be touched.
+    same = m.feed_home == m.home_team
+    flip = m.feed_home == m.away_team
+    stray = ~(same | flip)
+    if stray.any():
+        bad = m[stray].game_id.nunique()
+        print(f"  WARNING: {int(stray.sum())} snapshot(s) across {bad} game(s)"
+              f" name a home team on neither side of the board -- dropped")
+        m = m[~stray].copy()
+        same, flip = m.feed_home == m.home_team, m.feed_home == m.away_team
+    n_flip = int((flip & (m.bet_type == "spread")).sum())
+    if n_flip:
+        print(f"  {n_flip} spread snapshot(s) across "
+              f"{m[flip].game_id.nunique()} neutral-site game(s) re-oriented "
+              f"to the board's home team")
+    m["spread_home"] = np.where(flip, -m.spread_home, m.spread_home)
+
     m["lvl"] = np.where(m.bet_type == "spread", m.spread_home, m.total)
     m = m.dropna(subset=["lvl"])
     m["db"] = (m.kick - m.rec).dt.total_seconds() / 86400
