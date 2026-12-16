@@ -85,6 +85,33 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
 
 
+def reorient(market, vals):
+    """Re-express Action's percentages in OUR home/away orientation.
+
+    Only the SPREAD flips. outcomes() keys its home_* columns to Action's home
+    team, so when the two sources disagree about which side is home, storing
+    its numbers unchanged would file every percentage against the wrong team
+    -- worse than the missing row it replaces -- and line_at_capture is
+    home-referenced, so its sign inverts too.
+
+    TOTALS MUST NOT FLIP. outcomes() puts the OVER in the home_* column by
+    convention, and over/under has nothing to do with which team is nominally
+    at home. Swapping a total here would silently invert every over and under
+    on neutral-site games, which is exactly the class of bug this file keeps
+    being rewritten to prevent.
+    """
+    if market != "spread":
+        return vals
+    out = dict(vals)
+    out["home_bets_pct"], out["away_bets_pct"] = (vals["away_bets_pct"],
+                                                 vals["home_bets_pct"])
+    out["home_money_pct"], out["away_money_pct"] = (vals["away_money_pct"],
+                                                   vals["home_money_pct"])
+    if vals.get("line_at_capture") is not None:
+        out["line_at_capture"] = -vals["line_at_capture"]
+    return out
+
+
 def team_key(team):
     """Our crosswalk key, or None for the FCS opponents we never predict on."""
     for cand in (team.get("location"), team.get("full_name"),
@@ -199,6 +226,7 @@ def main():
     print(f"board: {len(seen)} games")
 
     rows, matched, skipped_fcs, ambiguous = [], set(), 0, []
+    flipped = []
     matched_markets, posted = set(), {}
     for g in games:
         tm = {t["id"]: t for t in g["teams"]}
@@ -207,7 +235,22 @@ def main():
         if not home or not away:
             skipped_fcs += 1
             continue
+        # Neutral-site games have no true home team, and CFBD and Action
+        # pick opposite designations for them. Measured 2026-12-16 on the bowl
+        # board: 19 of 41 Action games matched as-is and 2 matched ONLY
+        # reversed -- FRESNO_ST @ SOUTH_ALABAMA and BUFFALO @ NORTH_TEXAS --
+        # so a forward-only lookup silently dropped both. They are not feed
+        # gaps: posted_markets said {spread: True, total: True} and the
+        # percentages were live on the site at the time.
+        #
+        # The reversed arm is tried ONLY when the forward pair is absent, so
+        # it can never shadow a real orientation, and the +/-1 day kickoff
+        # filter below still applies.
+        flip = False
         cands = by_pair.get((home, away))
+        if not cands:
+            cands = by_pair.get((away, home))
+            flip = bool(cands)
         if not cands:
             continue
         kick = kickoff(g)
@@ -226,8 +269,12 @@ def main():
         gid = hit[0]["game_id"]
 
         posted[gid] = posted_markets(g, CONSENSUS_BOOK)
+        if flip:
+            flipped.append(f"{away} @ {home}")
         for bid in (want or {CONSENSUS_BOOK}):
             for market, vals in outcomes(g, bid).items():
+                if flip:
+                    vals = reorient(market, vals)
                 rows.append({
                     "game_id": gid, "captured_at": observed.isoformat(),
                     "source": f"action_network:{bid}", "bet_type": market,
@@ -240,6 +287,9 @@ def main():
           f"({skipped_fcs} non-FBS games skipped)")
     if ambiguous:
         print(f"  {len(ambiguous)} ambiguous, skipped: {', '.join(ambiguous[:4])}")
+    if flipped:
+        print(f"  {len(flipped)} neutral-site game(s) matched reversed and "
+              f"re-oriented: {', '.join(flipped[:4])}")
 
     # Coverage on the games being bet SOONEST. A total row count says nothing
     # about whether the next slate is covered: on 2026-11-10 this printed 29
