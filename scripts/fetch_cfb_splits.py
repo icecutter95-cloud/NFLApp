@@ -137,8 +137,26 @@ def main():
         except requests.RequestException as e:
             print(f"  week {week + 1} unavailable ({type(e).__name__})")
         else:
-            games = games + nxt
+            # The two weeks OVERLAP in bowl season and must be deduped.
+            # Action's regular-season weeks are disjoint slates, so for three
+            # months `games + nxt` was safe. From week 16 of 2026 they became
+            # overlapping windows onto the same bowl board: measured
+            # 2026-12-16, all 39 of week 16's games also appeared in week 17.
+            # Every game was then processed twice, emitting two byte-identical
+            # rows per market -- same game_id, bet_type, source and
+            # captured_at -- inside one upsert, which Postgres rejects whole
+            # with 21000 "ON CONFLICT DO UPDATE command cannot affect row a
+            # second time". That took the entire college splits step down; the
+            # run of 2026-12-16T15:39Z is the first failure.
+            before = len(games) + len(nxt)
+            byid = {}
+            for g in games + nxt:
+                byid.setdefault(g["id"], g)
+            games = list(byid.values())
             print(f"  + week {week + 1}: {len(nxt)} games ({nage}s old)")
+            if before != len(games):
+                print(f"  {before - len(games)} game(s) in both weeks, "
+                      f"deduped to {len(games)}")
 
     # One entry per GAME, not per market row.
     #
@@ -276,6 +294,28 @@ def main():
                   f"money {r['away_money_pct']}/{r['home_money_pct']}")
         print("  --dry-run: nothing written")
         return
+
+    # Collapse on the conflict key before writing. The dedupe above fixes the
+    # known cause, but ANY future duplicate takes the whole slate down rather
+    # than one row, so the write is made total. Identical duplicates collapse
+    # silently; duplicates that DISAGREE are reported loudly, because a split
+    # row differing under one key is a real feed problem and this file exists
+    # to stop that kind of thing going quiet.
+    key = lambda r: (r["game_id"], r["bet_type"], r["source"], r["captured_at"])
+    uniq, conflicting = {}, []
+    for r in rows:
+        k = key(r)
+        if k in uniq and uniq[k] != r:
+            conflicting.append(k)
+        uniq.setdefault(k, r)
+    if len(uniq) != len(rows):
+        print(f"  collapsed {len(rows) - len(uniq)} duplicate row(s) "
+              f"on (game_id, bet_type, source, captured_at)")
+    if conflicting:
+        print(f"  WARNING: {len(conflicting)} duplicate key(s) carried "
+              f"DIFFERENT values, first kept: "
+              f"{', '.join(f'{g[:8]}/{m}' for g, m, _, _ in conflicting[:4])}")
+    rows = list(uniq.values())
 
     for i in range(0, len(rows), 500):
         supabase.table("cfb_public_splits").upsert(
